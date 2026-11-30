@@ -1,0 +1,13 @@
+{
+  "name": "qingxia-site",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.0.0" },
+  "scripts": {
+    "dev": "vitepress dev docs",
+    "build": "vitepress build docs",
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": { "vitepress": "1.6.4" }
+}

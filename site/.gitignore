@@ -1,0 +1,7 @@
+node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+data/
+releases/
+docs/public/qingxia.ico
+.env

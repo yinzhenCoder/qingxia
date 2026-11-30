@@ -1,0 +1,23 @@
+[Unit]
+Description=QingXia documentation and feedback
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=qingxia
+WorkingDirectory=/opt/qingxia/site
+Environment=NODE_ENV=production
+Environment=SITE_ORIGIN=https://qingxia.msfpswlai.cn
+Environment=DATA_DIR=/var/lib/qingxia
+Environment=TRUST_LOCAL_PROXY=1
+EnvironmentFile=/etc/qingxia-site.env
+ExecStart=/usr/bin/node /opt/qingxia/site/server.mjs
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
