@@ -21,6 +21,7 @@ title: Windows 离线工具箱
     <div class="tools-grid">
       <a href="/guide#json"><span class="tool-symbol" aria-hidden="true">{ }</span><h3>JSON 美化</h3><p>自动排版、定位错误，按层级浏览数据。</p></a>
       <a href="/guide#time"><span class="tool-symbol" aria-hidden="true">◷</span><h3>时间戳</h3><p>在日期与 Unix 秒、毫秒之间双向转换。</p></a>
+      <a href="/guide#difference"><span class="tool-symbol" aria-hidden="true">Δ</span><h3>时间差值</h3><p>计算两个时间相差多少天、小时、分钟或秒。</p></a>
       <a href="/guide#uuid"><span class="tool-symbol" aria-hidden="true">#</span><h3>UUID 生成</h3><p>批量生成 UUID v4，控制大小写与分隔符。</p></a>
       <a href="/guide#id"><span class="tool-symbol" aria-hidden="true">≡</span><h3>身份证号样本</h3><p>按地区、年龄和性别生成测试数据。</p></a>
     </div>

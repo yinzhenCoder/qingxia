@@ -7,6 +7,7 @@ mod json_page;
 mod pages;
 mod preferences;
 mod settings_page;
+mod time_diff;
 mod ui;
 mod updates;
 
@@ -438,6 +439,7 @@ impl Shell {
                 1 => Page::Time(TimePage::new(hwnd)),
                 2 => Page::Uuid(UuidPage::new(hwnd)),
                 3 => Page::Identity(IdentityPage::new(hwnd)),
+                4 => Page::TimeDiff(time_diff::TimeDiffPage::new(hwnd)),
                 _ => Page::Settings(SettingsPage::new(hwnd)),
             };
             unsafe {
@@ -508,6 +510,7 @@ impl Shell {
 enum Page {
     Json(JsonPage),
     Time(TimePage),
+    TimeDiff(time_diff::TimeDiffPage),
     Uuid(UuidPage),
     Identity(IdentityPage),
     Settings(SettingsPage),
@@ -755,6 +758,7 @@ unsafe extern "system" fn page_proc(
                     match &*page {
                         Page::Json(page) => page.layout(width, height),
                         Page::Time(page) => page.layout(width, height),
+                        Page::TimeDiff(page) => page.layout(width),
                         Page::Uuid(page) => page.layout(width, height),
                         Page::Identity(page) => page.layout(width, height),
                         Page::Settings(page) => page.layout(width),
@@ -766,6 +770,7 @@ unsafe extern "system" fn page_proc(
                     match &mut *page {
                         Page::Json(page) => page.command(id, notification),
                         Page::Time(page) => page.command(id, notification),
+                        Page::TimeDiff(page) => page.command(id, notification),
                         Page::Uuid(page) => page.command(id, notification),
                         Page::Identity(page) => page.command(id, notification),
                         Page::Settings(page) => page.command(id, notification),

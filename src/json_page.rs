@@ -2,19 +2,21 @@
 mod history;
 use crate::json::{self, Diagnostic, Location, Operation, Tree};
 use crate::ui::{self, Kind, Ui};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::size_of;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Controls::{
-    CCM_SETUNICODEFORMAT, EM_LINEINDEX, EM_SCROLLCARET, EM_SETSEL, HTREEITEM, ICC_TREEVIEW_CLASSES,
-    INITCOMMONCONTROLSEX, InitCommonControlsEx, NMHDR, NMTREEVIEWW, SetWindowTheme, TVE_EXPAND,
-    TVGN_CARET, TVGN_CHILD, TVGN_PARENT, TVGN_PREVIOUS, TVI_FIRST, TVI_LAST, TVI_ROOT,
-    TVIF_CHILDREN, TVIF_PARAM, TVIF_TEXT, TVINSERTSTRUCTW, TVINSERTSTRUCTW_0, TVITEMW,
-    TVM_DELETEITEM, TVM_EXPAND, TVM_GETNEXTITEM, TVM_INSERTITEMW, TVM_SELECTITEM,
-    TVM_SETEXTENDEDSTYLE, TVM_SETITEMHEIGHT, TVN_ITEMEXPANDINGW, TVS_EX_DOUBLEBUFFER,
-    TVS_HASBUTTONS, TVS_HASLINES, TVS_LINESATROOT, TVS_SHOWSELALWAYS, WC_TREEVIEWW,
+    CCM_SETUNICODEFORMAT, EM_GETSEL, EM_LINEINDEX, EM_REPLACESEL, EM_SCROLLCARET, EM_SETSEL,
+    HTREEITEM, ICC_TREEVIEW_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, NMHDR,
+    NMTREEVIEWW, SetWindowTheme, TVE_EXPAND, TVGN_CARET, TVGN_CHILD, TVGN_PARENT, TVGN_PREVIOUS,
+    TVI_FIRST, TVI_LAST, TVI_ROOT, TVIF_CHILDREN, TVIF_PARAM, TVIF_TEXT, TVINSERTSTRUCTW,
+    TVINSERTSTRUCTW_0, TVITEMW, TVM_DELETEITEM, TVM_EXPAND, TVM_GETNEXTITEM, TVM_INSERTITEMW,
+    TVM_SELECTITEM, TVM_SETEXTENDEDSTYLE, TVM_SETITEMHEIGHT, TVN_ITEMEXPANDINGW,
+    TVS_EX_DOUBLEBUFFER, TVS_HASBUTTONS, TVS_HASLINES, TVS_LINESATROOT, TVS_SHOWSELALWAYS,
+    WC_TREEVIEWW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -43,9 +45,16 @@ const ACTION_GAP: i32 = 8;
 #[derive(Clone, Copy)]
 enum Job {
     Text(Operation),
-    AutoTree,
+    Auto {
+        tree: bool,
+        selection: [u32; 2],
+        rich: bool,
+        previous: Option<u64>,
+    },
     Restore,
-    Tree { from_result: bool },
+    Tree {
+        from_result: bool,
+    },
 }
 
 enum ResultData {
@@ -71,6 +80,105 @@ struct Completed {
     data: ResultData,
     restored: Option<String>,
     history: Option<std::io::Result<Vec<history::Entry>>>,
+    edit: Option<EditorChange>,
+}
+
+struct EditorChange {
+    original_hash: u64,
+    mapped: [u32; 2],
+}
+
+// Match JSON characters across indentation changes. Native RichEdit offsets count
+// a paragraph break as one UTF-16 unit, while EDIT counts CRLF as two.
+fn content_offsets(text: &str, rich: bool) -> impl Iterator<Item = (u32, bool)> + '_ {
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut prev_cr = false;
+    let mut offset = 0u32;
+    text.chars().filter_map(move |ch| {
+        let crlf_tail = ch == '\n' && prev_cr;
+        prev_cr = ch == '\r';
+        if crlf_tail {
+            return None;
+        }
+        let real = quoted || !(ch.is_ascii_whitespace() || (offset == 0 && ch == '\u{feff}'));
+        if ch == '"' && !escaped {
+            quoted = !quoted;
+        }
+        escaped = quoted && ch == '\\' && !escaped;
+        offset += if !rich && matches!(ch, '\r' | '\n') {
+            2
+        } else {
+            ch.len_utf16() as u32
+        };
+        Some((offset, real))
+    })
+}
+
+fn mapped_selection(input: &str, pretty: &str, selection: [u32; 2], rich: bool) -> [u32; 2] {
+    let mut original = content_offsets(input, rich).peekable();
+    let mut formatted = content_offsets(pretty, rich).filter(|&(_, real)| real);
+    let mut position = 0;
+    selection.map(|end| {
+        while let Some((_, real)) = original.next_if(|&(offset, _)| offset <= end) {
+            if real && let Some((offset, _)) = formatted.next() {
+                position = offset;
+            }
+        }
+        position
+    })
+}
+
+fn editor_change(
+    input: &str,
+    pretty: &str,
+    selection: [u32; 2],
+    rich: bool,
+    previous: Option<u64>,
+) -> Option<EditorChange> {
+    // Line endings are the only difference for an already-indented native buffer.
+    let mut native = input.bytes().peekable();
+    let normalized = std::iter::from_fn(|| {
+        let byte = native.next()?;
+        if byte == b'\r' {
+            native.next_if_eq(&b'\n');
+            Some(b'\n')
+        } else {
+            Some(byte)
+        }
+    });
+    if normalized.eq(pretty.bytes())
+        || pretty.len() > ui::EDIT_LIMIT / 2
+            && pretty.encode_utf16().count() + pretty.bytes().filter(|&b| b == b'\n').count()
+                > ui::EDIT_LIMIT
+    {
+        return None;
+    }
+    let mut hasher = DefaultHasher::new();
+    input.hash(&mut hasher);
+    let original_hash = hasher.finish();
+    // Ctrl+Z can restore the user's original text as one undo step.
+    if previous == Some(original_hash) {
+        return None;
+    }
+    Some(EditorChange {
+        original_hash,
+        mapped: mapped_selection(input, pretty, selection, rich),
+    })
+}
+
+fn selection(input: HWND) -> [u32; 2] {
+    let mut start = 0u32;
+    let mut end = 0u32;
+    unsafe {
+        SendMessageW(
+            input,
+            EM_GETSEL,
+            (&raw mut start) as usize,
+            (&raw mut end) as isize,
+        );
+    }
+    [start, end]
 }
 
 // Parsing and disk I/O share the one in-flight worker. A burst of edits queues
@@ -91,6 +199,7 @@ fn process(job: Job, source: Source) -> Result<Completed, Diagnostic> {
     };
     let mut records = None;
     let mut restored = None;
+    let mut edit = None;
     let data = match job {
         Job::Text(op) => {
             let text = json::transform(&input, op)?;
@@ -104,11 +213,20 @@ fn process(job: Job, source: Source) -> Result<Completed, Diagnostic> {
             restored = Some(input);
             ResultData::Text(text)
         }
-        Job::AutoTree => {
+        Job::Auto {
+            tree,
+            selection,
+            rich,
+            previous,
+        } => {
             let formatted = json::transform(&input, Operation::Format)?;
-            let tree = Tree::parse(formatted)?;
+            edit = editor_change(&input, &formatted, selection, rich, previous);
             records = archive(&input);
-            ResultData::Tree(tree)
+            if tree {
+                ResultData::Tree(Tree::parse(formatted)?)
+            } else {
+                ResultData::Text(formatted)
+            }
         }
         Job::Tree { from_result } => {
             let tree = Tree::parse(input)?;
@@ -122,6 +240,7 @@ fn process(job: Job, source: Source) -> Result<Completed, Diagnostic> {
         data,
         restored,
         history: records,
+        edit,
     })
 }
 
@@ -139,6 +258,7 @@ pub struct JsonPage {
     entries: Vec<history::Entry>,
     error_location: Option<Location>,
     auto_due: bool,
+    previous_auto_input: Option<u64>,
     input_label: HWND,
     paste: HWND,
     clear: HWND,
@@ -185,6 +305,7 @@ impl JsonPage {
             entries: Vec::new(),
             error_location: None,
             auto_due: false,
+            previous_auto_input: None,
             input_label,
             paste,
             clear,
@@ -406,15 +527,27 @@ impl JsonPage {
             self.ui.status("等待输入 JSON。");
             return;
         }
-        let job = if self.tree_visible {
-            Job::AutoTree
-        } else {
-            Job::Text(Operation::Format)
+        if crate::composing_text(self.input) {
+            unsafe { SetTimer(self.ui.hwnd(), AUTO_TIMER, 400, None) };
+            return;
+        }
+        let job = Job::Auto {
+            tree: self.tree_visible,
+            selection: selection(self.input),
+            rich: ui::uses_rich_edit(),
+            previous: self.previous_auto_input.take(),
         };
         self.start_job(job, Source::Editor(input));
     }
 
     fn locate_error(&self) {
+        unsafe {
+            SetFocus(self.input);
+        }
+        self.select_error();
+    }
+
+    fn select_error(&self) {
         let Some(pos) = self.error_location else {
             return;
         };
@@ -424,7 +557,6 @@ impl JsonPage {
                 return;
             }
             let start = line as usize + pos.utf16_column;
-            SetFocus(self.input);
             SendMessageW(
                 self.input,
                 EM_SETSEL,
@@ -451,6 +583,7 @@ impl JsonPage {
     }
 
     fn clear(&mut self) {
+        self.previous_auto_input = None;
         self.input_revision = self.input_revision.wrapping_add(1);
         self.stop_timer();
         self.auto_due = false;
@@ -539,7 +672,7 @@ impl JsonPage {
         self.update_buttons();
         self.ui.status(match job {
             Job::Restore => "正在恢复历史记录…",
-            Job::Text(_) | Job::AutoTree => "正在处理文本…",
+            Job::Text(_) | Job::Auto { .. } => "正在处理文本…",
             Job::Tree { .. } => "正在解析 JSON…",
         });
     }
@@ -572,6 +705,9 @@ impl JsonPage {
                     self.error_location = error.location;
                     if self.error_location.is_some() {
                         ui::set_text(self.toggle_tree, "定位错误");
+                        if !crate::composing_text(self.input) {
+                            self.select_error();
+                        }
                     }
                     ui::set_code_text(
                         self.text,
@@ -585,6 +721,27 @@ impl JsonPage {
         if stale {
             return self.run_auto();
         }
+        if let Some(edit) = completed.edit
+            && let Job::Auto {
+                selection: before, ..
+            } = pending.job
+            && selection(self.input) == before
+            && !crate::composing_text(self.input)
+        {
+            let wide = ui::windows_lines(completed.data.text());
+            unsafe {
+                SendMessageW(self.input, EM_SETSEL, 0, -1);
+                SendMessageW(self.input, EM_REPLACESEL, 1, wide.as_ptr() as LPARAM);
+                SendMessageW(
+                    self.input,
+                    EM_SETSEL,
+                    edit.mapped[0] as WPARAM,
+                    edit.mapped[1] as LPARAM,
+                );
+                SendMessageW(self.input, EM_SCROLLCARET, 0, 0);
+            }
+            self.previous_auto_input = Some(edit.original_hash);
+        }
         if let Some(original) = completed.restored {
             self.input_revision = self.input_revision.wrapping_add(1);
             ui::set_code_text(self.input, &original);
@@ -594,6 +751,12 @@ impl JsonPage {
         self.result_revision = self.input_revision;
         self.result = Some(completed.data);
         match pending.job {
+            Job::Auto { tree: false, .. } => {
+                self.text_loaded = false;
+                self.load_text();
+                self.show_tree(false);
+                self.ui.status("已自动美化 JSON。");
+            }
             Job::Text(operation) => {
                 self.text_loaded = false;
                 self.load_text();
@@ -611,7 +774,7 @@ impl JsonPage {
                 self.show_tree(false);
                 self.ui.status("已恢复历史记录。");
             }
-            Job::Tree { .. } | Job::AutoTree => {
+            Job::Tree { .. } | Job::Auto { tree: true, .. } => {
                 if !matches!(pending.job, Job::Tree { from_result: true }) {
                     // Tree owns source text. Display it only when the user returns to text view.
                     self.text_loaded = false;
@@ -853,5 +1016,25 @@ fn create_tree(ui: &Ui, font_source: HWND) -> HWND {
         );
         ui::style_tree(tree);
         tree
+    }
+}
+
+#[cfg(test)]
+mod editing_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_selection_inside_quoted_whitespace_and_utf16() {
+        let raw = r#"{"a":"😀 b"}"#;
+        let pretty = "{\n  \"a\": \"😀 b\"\n}";
+        assert_eq!(mapped_selection(raw, pretty, [8, 9], true), [12, 13]);
+        assert_eq!(mapped_selection(raw, pretty, [8, 9], false), [13, 14]);
+        for newline in ["\n", "\r", "\r\n"] {
+            assert!(
+                editor_change(&pretty.replace('\n', newline), pretty, [0, 0], true, None).is_none()
+            );
+        }
+        let edit = editor_change(raw, pretty, [0, 0], true, None).unwrap();
+        assert!(editor_change(raw, pretty, [0, 0], true, Some(edit.original_hash)).is_none());
     }
 }

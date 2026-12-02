@@ -22,15 +22,21 @@ const BALL_VALUE: PCWSTR = w!("FloatingBall");
 const DOCK_VALUE: PCWSTR = w!("FloatingBallDock");
 const VISIBLE_TOOLS: PCWSTR = w!("VisibleTools");
 const CHECK_UPDATES: PCWSTR = w!("CheckUpdates");
-pub const TOOL_NAMES: [&str; 4] = ["JSON 美化", "时间戳", "UUID 生成", "身份证号"];
+pub const TOOL_NAMES: [&str; 5] = ["JSON 美化", "时间戳", "UUID 生成", "身份证号", "时间差值"];
 const ALL_TOOLS: u32 = (1 << TOOL_NAMES.len()) - 1;
 
 pub fn visible_tools() -> u32 {
-    read_dword(VISIBLE_TOOLS).unwrap_or(ALL_TOOLS) & ALL_TOOLS
+    // Store hidden tools so tools added in future versions appear by default.
+    if let Some(hidden) = read_dword(w!("HiddenTools")) {
+        return !hidden & ALL_TOOLS;
+    }
+    let original_tools = 0b1111;
+    let previous = read_dword(VISIBLE_TOOLS).unwrap_or(original_tools);
+    (previous | !original_tools) & ALL_TOOLS
 }
 
 pub fn set_visible_tools(mask: u32) -> Result<(), String> {
-    write_dword(VISIBLE_TOOLS, mask & ALL_TOOLS)
+    write_dword(w!("HiddenTools"), !mask & ALL_TOOLS)
         .map_err(|status| format!("无法保存工具列表（错误 {status}）。"))
 }
 

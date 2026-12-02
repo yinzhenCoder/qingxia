@@ -1068,7 +1068,7 @@ pub fn set_code_text(hwnd: HWND, text: &str) {
     }
 }
 
-fn windows_lines(text: &str) -> Vec<u16> {
+pub fn windows_lines(text: &str) -> Vec<u16> {
     let mut buffer = Vec::with_capacity(text.len() + 1);
     let mut previous = 0;
     for unit in text.encode_utf16() {
@@ -1080,6 +1080,10 @@ fn windows_lines(text: &str) -> Vec<u16> {
     }
     buffer.push(0);
     buffer
+}
+
+pub fn uses_rich_edit() -> bool {
+    with_theme(|theme| theme.rich_edit.get().copied().unwrap_or(false))
 }
 
 pub fn show(hwnd: HWND, yes: bool) {
