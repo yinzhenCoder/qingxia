@@ -2,7 +2,7 @@
 
 Windows 10/11 x64 原生工具箱，使用 Rust 和 Win32。双击 EXE 即可运行，所有工具均在本机处理输入。
 
-[下载 Windows 版](https://github.com/yinzhenCoder/qingxia/releases/latest/download/QingXia.exe) · [使用指南](site/docs/guide.md) · [查看版本](https://github.com/yinzhenCoder/qingxia/releases)
+[下载 Windows 版](https://downloads.msfpswlai.cn/qingxia/latest/QingXia.exe) · [使用指南](site/docs/guide.md) · [GitHub 发布备份](https://github.com/yinzhenCoder/qingxia/releases)
 
 | 工具 | 功能 |
 | --- | --- |
@@ -34,7 +34,9 @@ JSON 处理在后台执行，树视图按需加载子节点。输入编辑器上
 
 ## 更新和留言
 
-从 1.3.0 或更早的版本升级时，先退出旧版并下载新版 EXE。1.4.0 起可在「设置 → 版本与反馈」点击「检查更新」。自动检查默认关闭，开启后在启动时和运行期间每 6 小时检查 GitHub 稳定版，确认后才下载、校验并重启。请把 EXE 放在当前用户可写的位置。
+从 1.3.0 或更早的版本升级时，先退出旧版并下载新版 EXE。1.4.0 起可在「设置 → 版本与反馈」点击「检查更新」。自动检查默认关闭，开启后在启动时和运行期间每 6 小时检查稳定版，确认后才下载、校验并重启。请把 EXE 放在当前用户可写的位置。
+
+1.5.1 是下载源迁移的待发布版本：更新清单使用 `https://downloads.msfpswlai.cn/qingxia/latest.json`，安装包使用同域名下的版本目录。只有该域名、文件和清单经过部署验收后才能发布这版。1.5.0 及更早版本仍使用旧更新源，无法连接 GitHub 时需要从自有下载入口手动下载一次新版 EXE。新版继续校验文件大小、SHA-256 和 Windows x64 可执行文件格式。
 
 「留言提建议」打开产品站的留言页，维护者可登录管理后台查看。VitePress 产品站、使用指南、SQLite 留言服务、Nginx 和 systemd 配置均包含在本仓库。[产品站部署说明](site/README.md)
 
@@ -50,5 +52,7 @@ cargo test --locked
 构建产物为 `dist/QingXia.exe`。使用 GNU 构建时，将 MinGW-w64 的 Binutils 加入 PATH，再执行 `.\build.ps1 -Toolchain 1.93.0-x86_64-pc-windows-gnu`。依赖已缓存时，可追加 `-Offline`。
 
 发布时同步更新 `Cargo.toml`、`Cargo.lock` 和 `app.manifest` 中的版本。推送对应的稳定版标签（如 `v1.4.0`）后，GitHub Actions 会运行测试并发布 EXE、包含大小和 SHA-256 的更新清单，以及可直接部署的产品站压缩包。
+
+仓库变量 `DOWNLOAD_DEPLOY_ENABLED=true` 时，Windows 发布成功后，工作流会下载同批构建产物并调用 `scripts/upload-downloads.sh` 同步自有下载服务器。需要仓库 Secrets `DOWNLOAD_SSH_KEY`、`DOWNLOAD_KNOWN_HOSTS`，以及变量 `DOWNLOAD_SSH_HOST`、`DOWNLOAD_SSH_USER`、可选的 `DOWNLOAD_SSH_PORT`（默认22）。变量和凭据未配置前此同步不启用；启用后同步失败会使该任务失败，不会把 GitHub Release 成功误报为服务器已更新。固定的主机公钥应通过可信渠道核对，不在发布任务中自动信任新主机。
 
 轻匣源码使用 [MIT 许可证](LICENSE)。内置区划表来自上述 CC0 数据快照。

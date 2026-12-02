@@ -14,6 +14,8 @@ jobs:
       - name: Build portable executable
         run: ./build.ps1 -OutputName QingXia.exe
       - name: Generate update manifest
+        env:
+          DOWNLOAD_ORIGIN: ${{ vars.DOWNLOAD_ORIGIN }}
         run: ./scripts/release-manifest.ps1 -Tag $env:GITHUB_REF_NAME
       - uses: actions/setup-node@v4
         with:
@@ -28,7 +30,35 @@ jobs:
           npm test
       - name: Package deployable site
         run: tar -czf dist/qingxia-site.tar.gz -C site server.mjs docs/.vitepress/dist deploy README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qingxia-downloads
+          path: |
+            dist/QingXia.exe
+            dist/latest.json
       - name: Publish version and update assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create $env:GITHUB_REF_NAME dist/QingXia.exe dist/latest.json dist/qingxia-site.tar.gz --verify-tag --title "轻匣 $env:GITHUB_REF_NAME" --generate-notes
+  publish-downloads:
+    needs: release
+    if: vars.DOWNLOAD_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      DOWNLOAD_SSH_KEY: ${{ secrets.DOWNLOAD_SSH_KEY }}
+      DOWNLOAD_KNOWN_HOSTS: ${{ secrets.DOWNLOAD_KNOWN_HOSTS }}
+      DOWNLOAD_SSH_HOST: ${{ vars.DOWNLOAD_SSH_HOST }}
+      DOWNLOAD_SSH_USER: ${{ vars.DOWNLOAD_SSH_USER }}
+      DOWNLOAD_SSH_PORT: ${{ vars.DOWNLOAD_SSH_PORT || '22' }}
+      DOWNLOAD_ORIGIN: ${{ vars.DOWNLOAD_ORIGIN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: qingxia-downloads
+          path: dist
+      - name: Publish verified downloads to own server
+        shell: bash
+        run: bash scripts/upload-downloads.sh qingxia "${GITHUB_REF_NAME#v}" dist/QingXia.exe dist/latest.json

@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
-const download = 'https://github.com/yinzhenCoder/qingxia/releases/latest/download/QingXia.exe'
+const defaultDownloadOrigin = 'https://downloads.msfpswlai.cn'
 const contentTypes = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
@@ -104,9 +104,14 @@ function adminPage(rows, before) {
 
 export function createSite({
   dist = join(root, 'docs/.vitepress/dist'), dataDir = join(root, 'data'),
-  origin = 'https://qingxia.msfpswlai.cn', adminPassword, trustLocalProxy = false
+  origin = 'https://qingxia.msfpswlai.cn', adminPassword, trustLocalProxy = false,
+  downloadOrigin = defaultDownloadOrigin
 } = {}) {
   if (new URL(origin).origin !== origin) throw new Error('SITE_ORIGIN 应为包含协议且没有尾斜杠的完整源地址。')
+  const downloadURL = new URL(downloadOrigin)
+  if (downloadURL.protocol !== 'https:' || downloadURL.username || downloadURL.password || downloadURL.origin !== downloadOrigin)
+    throw new Error('DOWNLOAD_ORIGIN 应为不含路径、凭据和尾斜杠的 HTTPS 源地址。')
+  const download = `${downloadOrigin}/qingxia/latest/QingXia.exe`
   if (adminPassword && adminPassword.length < 16) throw new Error('ADMIN_PASSWORD 至少需要 16 个字符。')
   if (!existsSync(join(dist, 'index.html'))) throw new Error('请先运行 npm run build 构建站点。')
   const files = staticIndex(dist)
@@ -196,6 +201,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     origin: process.env.SITE_ORIGIN || `http://127.0.0.1:${port}`,
     dataDir: process.env.DATA_DIR || undefined,
     adminPassword: process.env.ADMIN_PASSWORD,
+    downloadOrigin: process.env.DOWNLOAD_ORIGIN || undefined,
     trustLocalProxy: process.env.TRUST_LOCAL_PROXY === '1'
   })
   service.listen(port, '127.0.0.1', () => console.log(`轻匣站点已启动 http://127.0.0.1:${port}`))

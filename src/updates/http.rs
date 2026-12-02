@@ -27,7 +27,7 @@ impl Drop for Handle {
 }
 
 fn network_error() -> String {
-    format!("无法连接 GitHub 更新服务。{}", io::Error::last_os_error())
+    format!("无法连接轻匣更新服务。{}", io::Error::last_os_error())
 }
 
 fn checked(result: i32) -> Result<(), String> {
@@ -43,14 +43,12 @@ fn destination(url: &str) -> Result<(&str, &str), String> {
         .strip_prefix("https://")
         .and_then(|rest| rest.split_once('/'))
         .ok_or("更新地址无效。")?;
-    if !matches!(
-        host,
-        "github.com" | "release-assets.githubusercontent.com" | "objects.githubusercontent.com"
-    ) || path.is_empty()
+    if host != "downloads.msfpswlai.cn"
+        || path.is_empty()
         || path.contains(['\\', '#'])
         || path.bytes().any(|b| !b.is_ascii_graphic())
     {
-        return Err("更新地址不属于受信任的 GitHub 发布服务。".into());
+        return Err("更新地址不属于受信任的轻匣下载服务。".into());
     }
     Ok((host, path))
 }
@@ -127,7 +125,7 @@ pub(super) fn get(mut url: String, limit: usize) -> Result<Vec<u8>, String> {
                     continue;
                 }
                 200 => {}
-                _ => return Err(format!("GitHub 更新服务返回 HTTP {status}。")),
+                _ => return Err(format!("轻匣更新服务返回 HTTP {status}。")),
             }
             let mut result = Vec::new();
             loop {
@@ -151,7 +149,7 @@ pub(super) fn get(mut url: String, limit: usize) -> Result<Vec<u8>, String> {
             }
         }
     }
-    Err("GitHub 下载地址重定向次数过多。".into())
+    Err("轻匣下载地址重定向次数过多。".into())
 }
 
 #[cfg(test)]
@@ -160,9 +158,20 @@ mod tests {
 
     #[test]
     fn only_https_release_hosts_are_accepted() {
-        assert!(destination("https://release-assets.githubusercontent.com/abc?sig=abc%2F").is_ok());
+        assert!(destination("https://downloads.msfpswlai.cn/qingxia/latest.json").is_ok());
+        assert!(destination("https://downloads.msfpswlai.cn/qingxia/v1.5.1/QingXia.exe").is_ok());
         for bad in [
             "http://github.com/a",
+            "http://downloads.msfpswlai.cn/qingxia/latest.json",
+            "https://downloads.msfpswlai.cn.attacker.invalid/a",
+            "https://downloads.msfpswlai.cn@elsewhere.invalid/a",
+            "https://downloads.msfpswlai.cn:8443/a",
+            "https://downloads.msfpswlai.cn/a\r\nfoo",
+            "https://downloads.msfpswlai.cn/a#fragment",
+            "https://downloads.msfpswlai.cn/a\\b",
+            "https://downloads.msfpswlai.cn/",
+            "https://github.com/yinzhenCoder/qingxia/releases/latest/download/latest.json",
+            "https://release-assets.githubusercontent.com/abc?sig=abc%2F",
             "https://github.com.attacker.invalid/a",
             "https://github.com@elsewhere.invalid/a",
             "https://release-assets.githubusercontent.com/a\r\nfoo",

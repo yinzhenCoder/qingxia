@@ -19,11 +19,13 @@ npm start
 | --- | --- |
 | `/` | 产品与工具入口 |
 | `/guide` | 桌面使用说明 |
-| `/download` | 跳转至公开仓库最新正式发布的 `QingXia.exe` |
+| `/download` | 跳转至自有下载中心的 `qingxia/latest/QingXia.exe` |
 | `/feedback` | 用户留言 |
 | `/admin` | 管理员查看留言，最新优先，每页 30 条 |
 
-公开仓库为 [yinzhenCoder/qingxia](https://github.com/yinzhenCoder/qingxia)。首次正式发布须上传名为 `QingXia.exe` 的附件，首页下载才可使用。
+公开仓库为 [yinzhenCoder/qingxia](https://github.com/yinzhenCoder/qingxia)，GitHub Release 保留发布备份。网站下载默认使用 `https://downloads.msfpswlai.cn/qingxia/latest/QingXia.exe`，下载中心必须已部署并上传校验过的程序，才能启用该入口。当前源码接入不代表服务器文件已经可用。
+
+如需更换文件域名，在服务环境中设置 `DOWNLOAD_ORIGIN`，例如 `https://downloads.example.com`。只接受无路径、凭据、查询参数和尾斜杠的 HTTPS 源地址；产品路径保持 `/qingxia/latest/QingXia.exe`。此设置只改变产品站下载跳转，桌面更新器的受信任域名需在源码中另行修改和验证。
 
 ## 部署到 qingxia.msfpswlai.cn
 

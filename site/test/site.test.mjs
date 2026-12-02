@@ -52,7 +52,22 @@ test('静态链接、下载目标、CSP 和私有数据隔离', async () => {
     assert.equal((await fetch(address + path)).status, 404)
   const release = await fetch(address + '/download', { redirect: 'manual' })
   assert.equal(release.status, 302)
-  assert.equal(release.headers.get('location'), 'https://github.com/yinzhenCoder/qingxia/releases/latest/download/QingXia.exe')
+  assert.equal(release.headers.get('location'), 'https://downloads.msfpswlai.cn/qingxia/latest/QingXia.exe')
+  assert.equal(release.headers.get('cache-control'), 'no-store')
+})
+
+test('下载源可配置但仅接受无路径和凭据的 HTTPS 源地址', async () => {
+  await open({ downloadOrigin: 'https://downloads.example' })
+  const release = await fetch(address + '/download', { redirect: 'manual' })
+  assert.equal(release.headers.get('location'), 'https://downloads.example/qingxia/latest/QingXia.exe')
+  for (const downloadOrigin of [
+    'http://downloads.example', 'https://user:pass@downloads.example',
+    'https://downloads.example/', 'https://downloads.example/path',
+    'https://downloads.example?file=other', 'https://downloads.example#fragment',
+    ' https://downloads.example', 'not-a-url'
+  ]) {
+    assert.throws(() => createSite({ origin, dist, downloadOrigin, dataDir: join(temporary, 'invalid') }))
+  }
 })
 
 test('同源提交、持久化、后台鉴权及安全呈现', async () => {

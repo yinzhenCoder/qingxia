@@ -23,7 +23,7 @@ use crate::ui::{Ui, wide};
 
 pub const CHECK: u32 = WM_APP + 80;
 pub const READY: u32 = WM_APP + 81;
-const REPO: &str = "https://github.com/yinzhenCoder/qingxia/releases";
+const DOWNLOADS: &str = "https://downloads.msfpswlai.cn/qingxia";
 const MAX_PACKAGE: usize = 32 * 1024 * 1024;
 
 struct Release {
@@ -124,11 +124,11 @@ pub fn check(hwnd: HWND, manual: bool) {
     state.manual = manual;
     drop(state);
     if manual {
-        Ui::new(hwnd).status("正在检查 GitHub 上的最新版本…");
+        Ui::new(hwnd).status("正在检查轻匣最新版本…");
     }
     work(hwnd, || {
         Outcome::Checked(
-            http::get(format!("{REPO}/latest/download/latest.json"), 16 * 1024)
+            http::get(format!("{DOWNLOADS}/latest.json"), 16 * 1024)
                 .and_then(|bytes| parse_manifest(&bytes, env!("CARGO_PKG_VERSION"))),
         )
     });
@@ -245,7 +245,7 @@ fn system_powershell() -> Result<PathBuf, String> {
 fn prepare(release: &Release) -> Result<(), String> {
     let target = std::env::current_exe().map_err(|e| e.to_string())?;
     let bytes = http::get(
-        format!("{REPO}/download/v{}/QingXia.exe", release.version),
+        format!("{DOWNLOADS}/v{}/QingXia.exe", release.version),
         release.size,
     )?;
     verify_package(release, &bytes)?;
@@ -429,5 +429,33 @@ mod tests {
         assert!(verify_package(&r, &bytes).is_err());
         r.sha256 = sha256(&bytes).unwrap();
         assert!(verify_package(&r, &bytes).is_err());
+    }
+
+    #[test]
+    fn platform_manifest_keeps_compatible_update_fields() {
+        let hash = "a".repeat(64);
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 1,
+            "product": "qingxia",
+            "version": "1.5.2",
+            "notes": "使用统一下载中心",
+            "size": 80,
+            "sha256": hash,
+            "assets": [{
+                "platform": "windows", "arch": "x64", "file": "QingXia.exe",
+                "size": 80, "sha256": hash,
+                "url": "https://downloads.msfpswlai.cn/qingxia/v1.5.2/QingXia.exe"
+            }]
+        }))
+        .unwrap();
+        let release = parse_manifest(&bytes, "1.5.1").unwrap().unwrap();
+        assert_eq!(release.version, "1.5.2");
+        assert_eq!(release.size, 80);
+        assert_eq!(release.sha256, hash);
+        assert_eq!(release.notes, "使用统一下载中心");
+        assert_eq!(
+            format!("{DOWNLOADS}/v{}/QingXia.exe", release.version),
+            "https://downloads.msfpswlai.cn/qingxia/v1.5.2/QingXia.exe"
+        );
     }
 }
