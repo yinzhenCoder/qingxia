@@ -7,9 +7,12 @@ edition = "2024"
 rust-version = "1.88"
 
 [dependencies]
+base64 = "=0.22.1"
 chrono = { version = "=0.4.43", default-features = false, features = ["clock", "std"] }
+hmac = "=0.12.1"
 rand = "=0.9.2"
 serde_json = "=1.0.149"
+sha2 = "=0.10.9"
 uuid = { version = "=1.20.0", features = ["v4"] }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",

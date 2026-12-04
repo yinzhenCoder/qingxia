@@ -1,5 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod codec_page;
+mod codecs;
 mod floating;
 mod identity;
 mod json;
@@ -31,6 +33,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_ESC
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::w;
 
+use codec_page::{JwtPage, TextCodec, TextCodecPage};
 use floating::{DISABLE_BALL, EXIT_TOOLBOX, FloatingBall, OPEN_TOOLBOX};
 use json_page::JsonPage;
 use pages::{IdentityPage, TimePage, UuidPage};
@@ -262,6 +265,7 @@ struct Shell {
     pages: [HWND; PAGE_COUNT],
     active: usize,
     visible_tools: u32,
+    tool_order: preferences::ToolOrder,
     ball_enabled: bool,
     docking_enabled: bool,
     ball: Option<FloatingBall>,
@@ -271,28 +275,49 @@ impl Shell {
     fn new(hwnd: HWND) -> Self {
         let ui = Ui::new(hwnd);
         let visible_tools = preferences::visible_tools();
-        Self {
+        let tool_order = preferences::tool_order();
+        let shell = Self {
             ui,
             brand: ui.make(Kind::Brand, "轻匣", 0),
             nav: std::array::from_fn(|index| {
-                let button = ui.make(
+                ui.make(
                     Kind::Nav,
-                    preferences::TOOL_NAMES.get(index).unwrap_or(&"设置"),
+                    if index == SETTINGS_INDEX {
+                        "设置"
+                    } else {
+                        ""
+                    },
                     NAV_ID + index as u16,
-                );
-                ui::show(
-                    button,
-                    index == SETTINGS_INDEX || visible_tools & (1 << index) != 0,
-                );
-                button
+                )
             }),
             status: ui.make(Kind::Status, "就绪", ui::STATUS_ID),
             pages: [null_mut(); PAGE_COUNT],
-            active: preferences::first_visible_tool(visible_tools),
+            active: preferences::first_visible_tool(visible_tools, &tool_order),
             visible_tools,
+            tool_order,
             ball_enabled: preferences::ball_enabled(),
             docking_enabled: preferences::docking_enabled(),
             ball: None,
+        };
+        shell.refresh_nav();
+        shell
+    }
+
+    fn refresh_nav(&self) {
+        for (&button, index) in self.nav.iter().zip(self.tool_order) {
+            ui::set_text(button, preferences::TOOL_NAMES[index]);
+            ui::show(button, self.visible_tools & (1 << index) != 0);
+        }
+        self.highlight_active();
+    }
+
+    fn highlight_active(&self) {
+        for (&button, index) in self
+            .nav
+            .iter()
+            .zip(self.tool_order.into_iter().chain([SETTINGS_INDEX]))
+        {
+            ui::set_selected(button, index == self.active);
         }
     }
 
@@ -312,7 +337,12 @@ impl Shell {
             );
             SetForegroundWindow(hwnd);
             if GetFocus().is_null() {
-                SetFocus(self.nav[self.active]);
+                let slot = self
+                    .tool_order
+                    .iter()
+                    .position(|&index| index == self.active)
+                    .unwrap_or(SETTINGS_INDEX);
+                SetFocus(self.nav[slot]);
             }
             self.layout();
             InvalidateRect(hwnd, null(), 0);
@@ -440,6 +470,17 @@ impl Shell {
                 2 => Page::Uuid(UuidPage::new(hwnd)),
                 3 => Page::Identity(IdentityPage::new(hwnd)),
                 4 => Page::TimeDiff(time_diff::TimeDiffPage::new(hwnd)),
+                5 => Page::TextCodec(TextCodecPage::new(
+                    hwnd,
+                    TextCodec::Url,
+                    preferences::TOOL_NAMES[index],
+                )),
+                6 => Page::Jwt(JwtPage::new(hwnd, preferences::TOOL_NAMES[index])),
+                7 => Page::TextCodec(TextCodecPage::new(
+                    hwnd,
+                    TextCodec::Base64,
+                    preferences::TOOL_NAMES[index],
+                )),
                 _ => Page::Settings(SettingsPage::new(hwnd)),
             };
             unsafe {
@@ -455,9 +496,7 @@ impl Shell {
             ui::show(self.pages[self.active], false);
         }
         self.active = index;
-        for (i, &control) in self.nav.iter().enumerate() {
-            ui::set_selected(control, i == index);
-        }
+        self.highlight_active();
         self.layout();
         ui::show(self.pages[index], true);
         self.ui.status("就绪");
@@ -475,19 +514,20 @@ impl Shell {
         let height = ui::unscale(area.bottom);
         self.ui.place(self.brand, 56, 29, RAIL_WIDTH - 72, 32);
         let mut visible_row = 0;
-        for (index, &button) in self.nav.iter().enumerate() {
-            let top = if index == SETTINGS_INDEX {
-                height - 56
-            } else {
-                if self.visible_tools & (1 << index) == 0 {
-                    continue;
-                }
-                let top = 82 + 44 * visible_row;
+        for (&button, index) in self.nav.iter().zip(self.tool_order) {
+            if self.visible_tools & (1 << index) != 0 {
+                self.ui
+                    .place(button, 12, 82 + 44 * visible_row, RAIL_WIDTH - 24, 38);
                 visible_row += 1;
-                top
-            };
-            self.ui.place(button, 12, top, RAIL_WIDTH - 24, 38);
+            }
         }
+        self.ui.place(
+            self.nav[SETTINGS_INDEX],
+            12,
+            height - 56,
+            RAIL_WIDTH - 24,
+            38,
+        );
         self.ui.place(
             self.status,
             RAIL_WIDTH + 28,
@@ -513,6 +553,8 @@ enum Page {
     TimeDiff(time_diff::TimeDiffPage),
     Uuid(UuidPage),
     Identity(IdentityPage),
+    TextCodec(TextCodecPage),
+    Jwt(JwtPage),
     Settings(SettingsPage),
 }
 
@@ -620,13 +662,13 @@ unsafe extern "system" fn root_proc(
                 }
                 TOOL_LIST_CHANGED => {
                     shell.visible_tools = preferences::visible_tools();
-                    for (index, &button) in shell.nav[..SETTINGS_INDEX].iter().enumerate() {
-                        ui::show(button, shell.visible_tools & (1 << index) != 0);
-                    }
+                    shell.tool_order = preferences::tool_order();
+                    shell.refresh_nav();
                     if shell.active != SETTINGS_INDEX
                         && shell.visible_tools & (1 << shell.active) == 0
                     {
-                        let next = preferences::first_visible_tool(shell.visible_tools);
+                        let next =
+                            preferences::first_visible_tool(shell.visible_tools, &shell.tool_order);
                         shell.select(next);
                     } else {
                         shell.layout();
@@ -657,7 +699,13 @@ unsafe extern "system" fn root_proc(
                     if (NAV_ID..NAV_ID + PAGE_COUNT as u16).contains(&id)
                         && u32::from(code) == BN_CLICKED
                     {
-                        shell.select(usize::from(id - NAV_ID));
+                        let slot = usize::from(id - NAV_ID);
+                        let index = shell
+                            .tool_order
+                            .get(slot)
+                            .copied()
+                            .unwrap_or(SETTINGS_INDEX);
+                        shell.select(index);
                         return 0;
                     }
                 }
@@ -761,6 +809,8 @@ unsafe extern "system" fn page_proc(
                         Page::TimeDiff(page) => page.layout(width),
                         Page::Uuid(page) => page.layout(width, height),
                         Page::Identity(page) => page.layout(width, height),
+                        Page::TextCodec(page) => page.layout(width, height),
+                        Page::Jwt(page) => page.layout(width, height),
                         Page::Settings(page) => page.layout(width),
                     }
                     return 0;
@@ -773,6 +823,8 @@ unsafe extern "system" fn page_proc(
                         Page::TimeDiff(page) => page.command(id, notification),
                         Page::Uuid(page) => page.command(id, notification),
                         Page::Identity(page) => page.command(id, notification),
+                        Page::TextCodec(page) => page.command(id, notification),
+                        Page::Jwt(page) => page.command(id, notification),
                         Page::Settings(page) => page.command(id, notification),
                     }
                     return 0;

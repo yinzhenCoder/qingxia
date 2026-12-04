@@ -5,6 +5,7 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW, CommDlgExtendedError,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, CB_SETCURSEL, CBN_SELCHANGE, CBN_SELENDOK, GA_ROOT, GetAncestor, PostMessageW,
@@ -35,7 +36,16 @@ const AUTOMATIC_UPDATES: u16 = 531;
 const CHECK_NOW: u16 = 532;
 const FEEDBACK: u16 = 533;
 const GUIDE: u16 = 534;
+const TOOL_UP: u16 = 540;
+const TOOL_DOWN: u16 = 550;
 const CUSTOM_SCHEME: u32 = 3;
+
+struct ToolRow {
+    name: HWND,
+    visibility: HWND,
+    up: HWND,
+    down: HWND,
+}
 
 pub struct SettingsPage {
     ui: Ui,
@@ -45,7 +55,8 @@ pub struct SettingsPage {
     floating: Cell<bool>,
     tools_heading: HWND,
     tools_hint: HWND,
-    tool_buttons: [HWND; preferences::TOOL_NAMES.len()],
+    tools: [ToolRow; preferences::TOOL_NAMES.len()],
+    tool_order: Cell<preferences::ToolOrder>,
     visible_tools: Cell<u32>,
     version_label: HWND,
     version_hint: HWND,
@@ -90,14 +101,18 @@ impl SettingsPage {
             tab: Cell::new(0),
             floating: Cell::new(preferences::ball_enabled()),
             tools_heading: ui.make(Kind::Section, "侧栏工具", 0),
-            tools_hint: ui.make(Kind::Hint, "选中的工具会显示在侧栏，点击可显示或隐藏。", 0),
-            tool_buttons: std::array::from_fn(|i| {
-                ui.make(
-                    Kind::Button,
-                    preferences::TOOL_NAMES[i],
-                    TOOL_BASE + i as u16,
-                )
+            tools_hint: ui.make(
+                Kind::Hint,
+                "调整上下顺序，或选择每个工具是否显示在侧栏。",
+                0,
+            ),
+            tools: std::array::from_fn(|i| ToolRow {
+                name: ui.make(Kind::Label, "", 0),
+                visibility: ui.make(Kind::Button, "", TOOL_BASE + i as u16),
+                up: ui.make(Kind::Button, "上移", TOOL_UP + i as u16),
+                down: ui.make(Kind::Button, "下移", TOOL_DOWN + i as u16),
             }),
+            tool_order: Cell::new(preferences::tool_order()),
             visible_tools: Cell::new(preferences::visible_tools()),
             version_label: ui.make(
                 Kind::Section,
@@ -137,9 +152,7 @@ impl SettingsPage {
             &["青绿", "靛蓝", "暖棕", "自定义"],
             palette.0 as usize,
         );
-        for (i, &button) in page.tool_buttons.iter().enumerate() {
-            set_selected(button, page.visible_tools.get() & (1 << i) != 0);
-        }
+        page.refresh_tools();
         set_toggle(page.updates_toggle, preferences::check_updates());
         page.switch_tab(0);
         page
@@ -167,11 +180,12 @@ impl SettingsPage {
             show(hwnd, tab == 0);
         }
         show(self.collapse, tab == 0 && self.floating.get());
-        for hwnd in [self.tools_heading, self.tools_hint]
-            .iter()
-            .chain(&self.tool_buttons)
-        {
-            show(*hwnd, tab == 1);
+        show(self.tools_heading, tab == 1);
+        show(self.tools_hint, tab == 1);
+        for row in &self.tools {
+            for hwnd in [row.name, row.visibility, row.up, row.down] {
+                show(hwnd, tab == 1);
+            }
         }
         for hwnd in [
             self.version_label,
@@ -215,17 +229,15 @@ impl SettingsPage {
         self.ui.place(self.startup_hint, x, 422, right - x, 22);
         self.ui.place(self.startup, toggle_x, 384, toggle_width, 34);
 
-        self.ui.place(self.tools_heading, x, 148, text_width, 27);
-        self.ui.place(self.tools_hint, x, 184, right - x, 24);
-        let tile = ((right - x - 12) / 2).min(200);
-        for (i, &button) in self.tool_buttons.iter().enumerate() {
-            self.ui.place(
-                button,
-                x + (i % 2) as i32 * (tile + 12),
-                224 + (i / 2) as i32 * 48,
-                tile,
-                38,
-            );
+        self.ui.place(self.tools_heading, x, 140, text_width, 27);
+        self.ui.place(self.tools_hint, x, 174, right - x, 24);
+        let tools_right = right.min(x + 520);
+        for (i, row) in self.tools.iter().enumerate() {
+            let y = 207 + i as i32 * 39;
+            self.ui.place(row.name, x, y + 6, tools_right - x - 242, 24);
+            self.ui.place(row.visibility, tools_right - 226, y, 82, 32);
+            self.ui.place(row.up, tools_right - 134, y, 62, 32);
+            self.ui.place(row.down, tools_right - 62, y, 62, 32);
         }
         for (row, (heading, hint, button)) in [
             (self.version_label, self.version_hint, self.check_now),
@@ -284,24 +296,16 @@ impl SettingsPage {
             self.switch_tab(usize::from(id - TAB_BASE));
             return;
         }
-        if (TOOL_BASE..TOOL_BASE + self.tool_buttons.len() as u16).contains(&id) {
-            let index = usize::from(id - TOOL_BASE);
-            let mask = self.visible_tools.get() ^ (1 << index);
-            match preferences::set_visible_tools(mask) {
-                Ok(()) => {
-                    self.visible_tools.set(mask);
-                    let visible = mask & (1 << index) != 0;
-                    set_selected(self.tool_buttons[index], visible);
-                    self.ui.status(&format!(
-                        "{}已{}。",
-                        preferences::TOOL_NAMES[index],
-                        if visible { "显示" } else { "隐藏" }
-                    ));
-                    self.send_to_shell(TOOL_LIST_CHANGED);
+        for base in [TOOL_BASE, TOOL_UP, TOOL_DOWN] {
+            if (base..base + self.tools.len() as u16).contains(&id) {
+                let row = usize::from(id - base);
+                if base == TOOL_BASE {
+                    self.toggle_tool(row);
+                } else {
+                    self.move_tool(row, base == TOOL_UP);
                 }
-                Err(error) => self.ui.status_error(&error),
+                return;
             }
-            return;
         }
         if id == START_AT_LOGIN {
             match preferences::start_enabled().and_then(|enabled| {
@@ -346,6 +350,70 @@ impl SettingsPage {
                 GUIDE => self.open_site(w!("https://qingxia.msfpswlai.cn/guide")),
                 _ => {}
             }
+        }
+    }
+
+    fn refresh_tools(&self) {
+        for (i, index) in self.tool_order.get().into_iter().enumerate() {
+            let row = &self.tools[i];
+            let visible = self.visible_tools.get() & (1 << index) != 0;
+            set_text(row.name, preferences::TOOL_NAMES[index]);
+            set_text(row.visibility, if visible { "已显示" } else { "已隐藏" });
+            set_selected(row.visibility, visible);
+            unsafe {
+                EnableWindow(row.up, i32::from(i > 0));
+                EnableWindow(row.down, i32::from(i + 1 < self.tools.len()));
+            }
+        }
+    }
+
+    fn toggle_tool(&self, row: usize) {
+        let index = self.tool_order.get()[row];
+        let mask = self.visible_tools.get() ^ (1 << index);
+        match preferences::set_visible_tools(mask) {
+            Ok(()) => {
+                self.visible_tools.set(mask);
+                self.refresh_tools();
+                self.send_to_shell(TOOL_LIST_CHANGED);
+                self.ui.status(&format!(
+                    "{}已{}。",
+                    preferences::TOOL_NAMES[index],
+                    if mask & (1 << index) != 0 {
+                        "显示"
+                    } else {
+                        "隐藏"
+                    }
+                ));
+            }
+            Err(error) => self.ui.status_error(&error),
+        }
+    }
+
+    fn move_tool(&self, row: usize, up: bool) {
+        let offset = if up { -1 } else { 1 };
+        let Some(target) = row
+            .checked_add_signed(offset)
+            .filter(|&i| i < self.tools.len())
+        else {
+            return;
+        };
+        let mut order = self.tool_order.get();
+        order.swap(row, target);
+        match preferences::set_tool_order(order) {
+            Ok(()) => {
+                self.tool_order.set(order);
+                self.refresh_tools();
+                let row = &self.tools[target];
+                let focus = if target + 1 == self.tools.len() || (up && target > 0) {
+                    row.up
+                } else {
+                    row.down
+                };
+                unsafe { SetFocus(focus) };
+                self.send_to_shell(TOOL_LIST_CHANGED);
+                self.ui.status("工具顺序已保存。");
+            }
+            Err(error) => self.ui.status_error(&error),
         }
     }
 

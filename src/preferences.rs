@@ -9,8 +9,8 @@ use windows_sys::Win32::Foundation::{
     ERROR_UNSUPPORTED_TYPE,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY_CURRENT_USER, REG_DWORD, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+    HKEY_CURRENT_USER, REG_BINARY, REG_DWORD, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_BINARY,
+    RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
 use windows_sys::core::PCWSTR;
 use windows_sys::w;
@@ -21,8 +21,20 @@ const SETTINGS_KEY: PCWSTR = w!("Software\\OfflineToolbox");
 const BALL_VALUE: PCWSTR = w!("FloatingBall");
 const DOCK_VALUE: PCWSTR = w!("FloatingBallDock");
 const VISIBLE_TOOLS: PCWSTR = w!("VisibleTools");
+const TOOL_ORDER: PCWSTR = w!("ToolOrder");
 const CHECK_UPDATES: PCWSTR = w!("CheckUpdates");
-pub const TOOL_NAMES: [&str; 5] = ["JSON 美化", "时间戳", "UUID 生成", "身份证号", "时间差值"];
+// Keep IDs stable: their positions are stored in the visibility mask and custom order.
+pub const TOOL_NAMES: [&str; 8] = [
+    "JSON 美化",
+    "时间戳",
+    "UUID 生成",
+    "身份证号",
+    "时间差值",
+    "URL 编解码",
+    "JWT 编解码",
+    "Base64 编解码",
+];
+pub type ToolOrder = [usize; TOOL_NAMES.len()];
 const ALL_TOOLS: u32 = (1 << TOOL_NAMES.len()) - 1;
 
 pub fn visible_tools() -> u32 {
@@ -40,10 +52,71 @@ pub fn set_visible_tools(mask: u32) -> Result<(), String> {
         .map_err(|status| format!("无法保存工具列表（错误 {status}）。"))
 }
 
-pub fn first_visible_tool(mask: u32) -> usize {
-    (0..TOOL_NAMES.len())
-        .find(|index| mask & (1 << index) != 0)
+pub fn first_visible_tool(mask: u32, order: &ToolOrder) -> usize {
+    order
+        .iter()
+        .copied()
+        .find(|&index| mask & (1 << index) != 0)
         .unwrap_or(TOOL_NAMES.len())
+}
+
+pub fn tool_order() -> ToolOrder {
+    let mut stored = [0u8; u32::BITS as usize];
+    let mut length = stored.len() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            SETTINGS_KEY,
+            TOOL_ORDER,
+            RRF_RT_REG_BINARY,
+            null_mut(),
+            stored.as_mut_ptr().cast(),
+            &mut length,
+        )
+    };
+    normalize_tool_order(if status == ERROR_SUCCESS {
+        &stored[..length as usize]
+    } else {
+        &[]
+    })
+}
+
+fn normalize_tool_order(stored: &[u8]) -> ToolOrder {
+    let mut order = [0; TOOL_NAMES.len()];
+    let mut count = 0;
+    let mut seen = 0u32;
+    for index in stored
+        .iter()
+        .copied()
+        .map(usize::from)
+        .chain(0..TOOL_NAMES.len())
+    {
+        if index < TOOL_NAMES.len() && seen & (1 << index) == 0 {
+            seen |= 1 << index;
+            order[count] = index;
+            count += 1;
+        }
+    }
+    order
+}
+
+pub fn set_tool_order(order: ToolOrder) -> Result<(), String> {
+    let stored = order.map(|index| index as u8);
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            SETTINGS_KEY,
+            TOOL_ORDER,
+            REG_BINARY,
+            stored.as_ptr().cast(),
+            stored.len() as u32,
+        )
+    };
+    if status == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(format!("无法保存工具顺序（错误 {status}）。"))
+    }
 }
 
 pub fn check_updates() -> bool {
@@ -226,10 +299,24 @@ mod tests {
 
     #[test]
     fn first_visible_tool_skips_hidden_entries_or_opens_settings() {
-        assert_eq!(first_visible_tool(ALL_TOOLS), 0);
-        assert_eq!(first_visible_tool(0b1100), 2);
-        assert_eq!(first_visible_tool(1 << 12), TOOL_NAMES.len());
-        assert_eq!(first_visible_tool(0), TOOL_NAMES.len());
+        let order = normalize_tool_order(&[7, 3, 2]);
+        assert_eq!(first_visible_tool(ALL_TOOLS, &order), 7);
+        assert_eq!(first_visible_tool(0b1100, &order), 3);
+        assert_eq!(first_visible_tool(1 << 12, &order), TOOL_NAMES.len());
+        assert_eq!(first_visible_tool(0, &order), TOOL_NAMES.len());
+    }
+
+    #[test]
+    fn tool_order_keeps_known_ids_and_appends_missing_tools() {
+        assert_eq!(normalize_tool_order(&[]), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            normalize_tool_order(&[4, 1, 0, 3, 2]),
+            [4, 1, 0, 3, 2, 5, 6, 7]
+        );
+        assert_eq!(
+            normalize_tool_order(&[7, 1, 1, 255, 6]),
+            [7, 1, 6, 0, 2, 3, 4, 5]
+        );
     }
 
     #[test]
