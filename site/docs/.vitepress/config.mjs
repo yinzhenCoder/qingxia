@@ -12,7 +12,15 @@ export default defineConfig({
   description: 'Windows 原生离线工具箱。JSON 美化、时间戳转换、UUID 和测试号码生成。',
   cleanUrls: true,
   appearance: false,
-  head: [['link', { rel: 'icon', href: '/qingxia.ico' }], ['meta', { name: 'theme-color', content: '#136455' }]],
+  head: [
+    ['link', { rel: 'icon', href: '/qingxia.ico' }],
+    ['meta', { name: 'theme-color', content: '#136455' }],
+    ['script', {
+      defer: '',
+      src: 'https://analytics.msfpswlai.cn/script.js',
+      'data-website-id': '2c3d67e4-3bdb-4a5e-8fe7-93aea35ba1a8'
+    }]
+  ],
   themeConfig: {
     logo: '/qingxia.ico',
     nav: [

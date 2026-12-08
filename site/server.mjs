@@ -32,7 +32,18 @@ function staticIndex(dir) {
         const scripts = [...readFileSync(path, 'utf8').matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)]
           .filter(([, attrs, script]) => !/\bsrc\s*=/.test(attrs) && script.trim())
           .map(([, , script]) => "'sha256-" + hash(script).toString('base64') + "'")
-        item.csp = `default-src 'self'; script-src 'self' ${scripts.join(' ')}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'`
+        item.csp = [
+          "default-src 'self'",
+          ["script-src 'self' https://analytics.msfpswlai.cn/script.js", ...scripts].join(' '),
+          "connect-src 'self' https://analytics.msfpswlai.cn",
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' data:",
+          "font-src 'self' data:",
+          "frame-ancestors 'none'",
+          "object-src 'none'",
+          "base-uri 'none'",
+          "form-action 'self'"
+        ].join('; ')
         index.set(name.endsWith('/index.html') ? name.slice(0, -10) : name.slice(0, -5), item)
       }
       index.set(name, item)
