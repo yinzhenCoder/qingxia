@@ -119,7 +119,7 @@ impl SettingsPage {
                 concat!("轻匣 ", env!("CARGO_PKG_VERSION")),
                 0,
             ),
-            version_hint: ui.make(Kind::Hint, "从 GitHub Releases 检查最新正式版。", 0),
+            version_hint: ui.make(Kind::Hint, "从轻匣下载中心检查最新正式版。", 0),
             check_now: ui.make(Kind::Primary, "检查更新", CHECK_NOW),
             update_label: ui.make(Kind::Section, "自动检查更新", 0),
             update_hint: ui.make(Kind::Hint, "启动时和运行期间检查，安装前会询问你。", 0),
