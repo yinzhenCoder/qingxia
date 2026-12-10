@@ -5,23 +5,20 @@ use uuid::Uuid;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BN_CLICKED, CB_SETDROPPEDWIDTH, CBN_SELCHANGE, SendMessageW,
+    BN_CLICKED, CB_SETDROPPEDWIDTH, CBN_SELCHANGE, EN_CHANGE, SendMessageW,
 };
 
 use crate::identity::{self, Gender};
 use crate::ui::{
-    Kind, Ui, combo_items, combo_selection, copy_result, get_text, set_code_text, set_text,
+    self, Kind, Ui, combo_items, combo_selection, copy_result, get_text, set_code_text, set_text,
 };
 
 const MAX_BATCH: usize = 10_000;
-const PAGE_PADDING: i32 = 28;
-const PAGE_BOTTOM: i32 = 18;
-const TITLE_TOP: i32 = 24;
-const TITLE_HEIGHT: i32 = 39;
-const FORM_TOP: i32 = 86;
-const COLUMN_GAP: i32 = 16;
-const FIELD_TOP: i32 = 24;
-const CONTROL_HEIGHT: i32 = 34;
+const PAGE_PADDING: i32 = ui::WORKSPACE_INSET;
+const PAGE_BOTTOM: i32 = 10;
+const COLUMN_GAP: i32 = 10;
+const FIELD_TOP: i32 = 20;
+const CONTROL_HEIGHT: i32 = 28;
 const COPY_WIDTH: i32 = 64;
 const COPY_GAP: i32 = 8;
 
@@ -65,9 +62,21 @@ impl Field {
     }
 }
 
+const REFRESH_UNIX: u16 = 201;
+const COPY_SECONDS: u16 = 202;
+const COPY_MILLIS: u16 = 203;
+const CONVERT_TIME: u16 = 204;
+const COPY_CONVERSION: u16 = 205;
+const FILL_NOW: u16 = 208;
+const TO_DATE_TAB: u16 = 209;
+const TO_TIMESTAMP_TAB: u16 = 210;
+const TIME_INPUT: u16 = 211;
+const TIME_OPTION: u16 = 212;
+
 pub struct TimePage {
     ui: Ui,
-    title: HWND,
+    tabs: [HWND; 2],
+    from_date: bool,
     now_label: HWND,
     seconds_label: HWND,
     millis_label: HWND,
@@ -76,95 +85,134 @@ pub struct TimePage {
     refresh: HWND,
     copy_seconds: HWND,
     copy_millis: HWND,
-    to_date_label: HWND,
     timestamp: Field,
     unit: Field,
     date_zone: Field,
-    to_date: HWND,
-    date_result: HWND,
-    copy_date: HWND,
-    to_stamp_label: HWND,
     fill_now: HWND,
     date: Field,
     stamp_zone: Field,
     stamp_unit: Field,
-    to_stamp: HWND,
-    stamp_result: HWND,
-    copy_stamp: HWND,
+    convert: HWND,
+    result_label: HWND,
+    result: HWND,
+    copy: HWND,
     date_hint: HWND,
 }
 
 impl TimePage {
     pub fn new(parent: HWND) -> Self {
         let ui = Ui::new(parent);
-        let page = Self {
+        let mut page = Self {
             ui,
-            title: ui.make(Kind::Title, "时间戳转换", 0),
+            tabs: [
+                ui.make(Kind::Button, "时间戳转日期", TO_DATE_TAB),
+                ui.make(Kind::Button, "日期转时间戳", TO_TIMESTAMP_TAB),
+            ],
+            from_date: false,
             now_label: ui.make(Kind::Section, "当前 Unix 时间戳", 0),
-            refresh: ui.make(Kind::Button, "更新时间戳", 201),
+            refresh: ui.make(Kind::Button, "更新", REFRESH_UNIX),
             seconds_label: ui.make(Kind::Label, "秒", 0),
             seconds: ui.make(Kind::Input, "", 0),
-            copy_seconds: ui.make(Kind::Button, "复制", 202),
+            copy_seconds: ui.make(Kind::Button, "复制", COPY_SECONDS),
             millis_label: ui.make(Kind::Label, "毫秒", 0),
             millis: ui.make(Kind::Input, "", 0),
-            copy_millis: ui.make(Kind::Button, "复制", 203),
-            to_date_label: ui.make(Kind::Section, "时间戳转日期", 0),
-            timestamp: Field::new(ui, "Unix 时间戳", Kind::Input, "", 0),
-            unit: Field::new(ui, "输入单位", Kind::Combo, "", 0),
-            date_zone: Field::new(ui, "输出时区", Kind::Combo, "", 0),
-            to_date: ui.make(Kind::Primary, "转换日期", 204),
-            date_result: ui.make(Kind::Input, "", 0),
-            copy_date: ui.make(Kind::Button, "复制", 205),
-            to_stamp_label: ui.make(Kind::Section, "日期转时间戳", 0),
-            fill_now: ui.make(Kind::Button, "填入当前时间", 208),
-            date: Field::new(ui, "日期时间", Kind::Input, "", 0),
-            stamp_zone: Field::new(ui, "输入时区", Kind::Combo, "", 0),
-            stamp_unit: Field::new(ui, "输出单位", Kind::Combo, "", 0),
-            to_stamp: ui.make(Kind::Primary, "转换时间戳", 206),
-            stamp_result: ui.make(Kind::Input, "", 0),
-            copy_stamp: ui.make(Kind::Button, "复制", 207),
+            copy_millis: ui.make(Kind::Button, "复制", COPY_MILLIS),
+            timestamp: Field::new(ui, "Unix 时间戳", Kind::Input, "", TIME_INPUT),
+            unit: Field::new(ui, "输入单位", Kind::Combo, "", TIME_OPTION),
+            date_zone: Field::new(ui, "输出时区", Kind::Combo, "", TIME_OPTION),
+            fill_now: ui.make(Kind::Button, "填入当前时间", FILL_NOW),
+            date: Field::new(ui, "日期时间", Kind::Input, "", TIME_INPUT),
+            stamp_zone: Field::new(ui, "输入时区", Kind::Combo, "", TIME_OPTION),
+            stamp_unit: Field::new(ui, "输出单位", Kind::Combo, "", TIME_OPTION),
+            convert: ui.make(Kind::Primary, "转换", CONVERT_TIME),
+            result_label: ui.make(Kind::Section, "日期时间", 0),
+            result: ui.make(Kind::Input, "", 0),
+            copy: ui.make(Kind::Button, "复制", COPY_CONVERSION),
             date_hint: ui.make(Kind::Hint, "例如 2026-01-01 08:00:00.123", 0),
         };
         page.unit.options(&["自动识别", "秒", "毫秒"], 0);
         page.date_zone.options(&["本地时间", "UTC"], 0);
         page.stamp_zone.options(&["本地时间", "UTC"], 0);
         page.stamp_unit.options(&["秒", "毫秒"], 0);
-        for control in [
-            page.seconds,
-            page.millis,
-            page.date_result,
-            page.stamp_result,
-        ] {
+        for control in [page.seconds, page.millis, page.result] {
             const EM_SETREADONLY: u32 = 0x00CF;
-            unsafe {
-                SendMessageW(control, EM_SETREADONLY, 1, 0);
-            }
+            unsafe { SendMessageW(control, EM_SETREADONLY, 1, 0) };
         }
         let now = Utc::now();
         page.refresh(now);
+        set_text(page.timestamp.control, &now.timestamp_millis().to_string());
         page.fill_date(now);
+        page.switch_mode(false);
         page
     }
 
     pub fn layout(&self, width: i32, _height: i32) {
         let ui = self.ui;
         let left = PAGE_PADDING;
-        let size = (width - 2 * PAGE_PADDING).min(880);
+        let size = (width - 2 * left).min(880);
         let right = left + size;
-        ui.place(self.title, left, TITLE_TOP, size, TITLE_HEIGHT);
-
-        let header_action_width = 126;
-        let header_width = size - header_action_width - COLUMN_GAP;
-        ui.place(self.now_label, left, FORM_TOP, header_width, 24);
+        for (index, tab) in self.tabs.into_iter().enumerate() {
+            ui.place(
+                tab,
+                ui::TOOLBAR_START + index as i32 * 105,
+                ui::TOOLBAR_TOP,
+                99,
+                CONTROL_HEIGHT,
+            );
+        }
         ui.place(
-            self.refresh,
-            right - header_action_width,
-            FORM_TOP - 6,
-            header_action_width,
+            self.convert,
+            ui::TOOLBAR_START + 214,
+            ui::TOOLBAR_TOP,
+            66,
             CONTROL_HEIGHT,
         );
+        ui.place(
+            self.fill_now,
+            ui::TOOLBAR_START + 286,
+            ui::TOOLBAR_TOP,
+            112,
+            CONTROL_HEIGHT,
+        );
+
+        let selector_width = 105;
+        let last_selector = right - selector_width;
+        let first_selector = last_selector - COLUMN_GAP - selector_width;
+        let source_width = first_selector - COLUMN_GAP - left;
+        let input_top = ui::TOOLBAR_HEIGHT + 14;
+        for field in [self.timestamp, self.date] {
+            field.layout(ui, left, input_top, source_width);
+        }
+        for field in [self.unit, self.stamp_zone] {
+            field.layout(ui, first_selector, input_top, selector_width);
+        }
+        for field in [self.date_zone, self.stamp_unit] {
+            field.layout(ui, last_selector, input_top, selector_width);
+        }
+        ui.place(self.date_hint, left, input_top + 50, size, 19);
+
+        let result_top = input_top + 76;
+        ui.place(self.result_label, left, result_top, size, 20);
+        ui.place(
+            self.result,
+            left,
+            result_top + 24,
+            size - COPY_WIDTH - COPY_GAP,
+            38,
+        );
+        ui.place(
+            self.copy,
+            right - COPY_WIDTH,
+            result_top + 29,
+            COPY_WIDTH,
+            CONTROL_HEIGHT,
+        );
+
+        let current_top = result_top + 86;
+        ui.place(self.now_label, left, current_top + 5, size - 80, 20);
+        ui.place(self.refresh, right - 64, current_top, 64, CONTROL_HEIGHT);
         let middle = left + (size - COLUMN_GAP) / 2;
-        for (label, field, copy, start, end) in [
+        for (label, value, copy, start, end) in [
             (
                 self.seconds_label,
                 self.seconds,
@@ -180,81 +228,47 @@ impl TimePage {
                 right,
             ),
         ] {
-            let label_top = 124;
-            let field_top = label_top + FIELD_TOP;
-            ui.place(label, start, label_top, end - start, 20);
+            ui.place(label, start, current_top + 35, end - start, 19);
             ui.place(
-                field,
+                value,
                 start,
-                field_top,
+                current_top + 55,
                 end - start - COPY_WIDTH - COPY_GAP,
                 CONTROL_HEIGHT,
             );
             ui.place(
                 copy,
                 end - COPY_WIDTH,
-                field_top,
+                current_top + 55,
                 COPY_WIDTH,
                 CONTROL_HEIGHT,
             );
         }
-
-        let selector_width = 116;
-        let last_selector = right - selector_width;
-        let first_selector = last_selector - COLUMN_GAP - selector_width;
-        let field_width = first_selector - COLUMN_GAP - left;
-        ui.place(self.to_date_label, left, 212, size, 24);
-        self.timestamp.layout(ui, left, 244, field_width);
-        self.unit.layout(ui, first_selector, 244, selector_width);
-        self.date_zone
-            .layout(ui, last_selector, 244, selector_width);
-        self.layout_result(
-            left,
-            right,
-            316,
-            self.to_date,
-            self.date_result,
-            self.copy_date,
-        );
-
-        ui.place(self.to_stamp_label, left, 376, header_width, 24);
-        ui.place(
-            self.fill_now,
-            right - header_action_width,
-            370,
-            header_action_width,
-            CONTROL_HEIGHT,
-        );
-        self.date.layout(ui, left, 411, field_width);
-        self.stamp_zone
-            .layout(ui, first_selector, 411, selector_width);
-        self.stamp_unit
-            .layout(ui, last_selector, 411, selector_width);
-        ui.place(self.date_hint, left, 474, field_width, 20);
-        self.layout_result(
-            left,
-            right,
-            501,
-            self.to_stamp,
-            self.stamp_result,
-            self.copy_stamp,
-        );
     }
 
-    fn layout_result(&self, left: i32, right: i32, y: i32, action: HWND, result: HWND, copy: HWND) {
-        let action_width = 126;
-        let result_left = left + action_width + COLUMN_GAP;
-        let copy_left = right - COPY_WIDTH;
-        self.ui.place(action, left, y, action_width, CONTROL_HEIGHT);
-        self.ui.place(
-            result,
-            result_left,
-            y,
-            copy_left - COPY_GAP - result_left,
-            CONTROL_HEIGHT,
+    fn switch_mode(&mut self, from_date: bool) {
+        self.from_date = from_date;
+        ui::set_selected(self.tabs[0], !from_date);
+        ui::set_selected(self.tabs[1], from_date);
+        for (fields, visible) in [
+            ([self.timestamp, self.unit, self.date_zone], !from_date),
+            ([self.date, self.stamp_zone, self.stamp_unit], from_date),
+        ] {
+            for field in fields {
+                ui::show(field.label, visible);
+                ui::show(field.control, visible);
+            }
+        }
+        ui::show(self.date_hint, from_date);
+        set_text(
+            self.result_label,
+            if from_date {
+                "Unix 时间戳"
+            } else {
+                "日期时间"
+            },
         );
-        self.ui
-            .place(copy, copy_left, y, COPY_WIDTH, CONTROL_HEIGHT);
+        self.update_conversion(false);
     }
 
     fn refresh(&self, now: DateTime<Utc>) {
@@ -270,55 +284,65 @@ impl TimePage {
             now.with_timezone(&Local).format(FORMAT).to_string()
         };
         set_text(self.date.control, &text);
-        set_text(self.stamp_result, "");
     }
 
     pub fn command(&mut self, id: u16, notification: u16) {
-        if u32::from(notification) != BN_CLICKED {
-            return;
-        }
-        match id {
-            201 => {
-                self.refresh(Utc::now());
-                self.ui.status("已更新当前时间戳。");
+        match (id, u32::from(notification)) {
+            (TIME_INPUT, EN_CHANGE) | (TIME_OPTION, CBN_SELCHANGE) => self.update_conversion(false),
+            (TO_DATE_TAB | TO_TIMESTAMP_TAB, BN_CLICKED) => {
+                self.switch_mode(id == TO_TIMESTAMP_TAB)
             }
-            202 => copy_result(self.ui, &get_text(self.seconds)),
-            203 => copy_result(self.ui, &get_text(self.millis)),
-            204 => {
-                let output = to_date(
-                    &self.timestamp.text(),
-                    self.unit.selection(),
-                    self.date_zone.selection() == 1,
-                );
-                self.show_conversion(self.date_result, output);
-            }
-            205 => copy_result(self.ui, &get_text(self.date_result)),
-            206 => {
-                let output = to_timestamp(
-                    &self.date.text(),
-                    self.stamp_zone.selection() == 1,
-                    self.stamp_unit.selection() == 1,
-                );
-                self.show_conversion(self.stamp_result, output.map(|stamp| stamp.to_string()));
-            }
-            207 => copy_result(self.ui, &get_text(self.stamp_result)),
-            208 => {
-                self.fill_date(Utc::now());
-                self.ui.status("已填入当前时间，可直接修改。");
+            (REFRESH_UNIX, BN_CLICKED) => self.refresh(Utc::now()),
+            (COPY_SECONDS, BN_CLICKED) => copy_result(self.ui, &get_text(self.seconds)),
+            (COPY_MILLIS, BN_CLICKED) => copy_result(self.ui, &get_text(self.millis)),
+            (CONVERT_TIME, BN_CLICKED) => self.update_conversion(true),
+            (COPY_CONVERSION, BN_CLICKED) => copy_result(self.ui, &get_text(self.result)),
+            (FILL_NOW, BN_CLICKED) => {
+                let now = Utc::now();
+                if self.from_date {
+                    self.fill_date(now);
+                } else {
+                    let value = if self.unit.selection() == 1 {
+                        now.timestamp()
+                    } else {
+                        now.timestamp_millis()
+                    };
+                    set_text(self.timestamp.control, &value.to_string());
+                }
+                self.update_conversion(true);
             }
             _ => {}
         }
     }
 
-    fn show_conversion(&self, destination: HWND, result: Result<String, &'static str>) {
+    fn update_conversion(&self, report: bool) {
+        let result = if self.from_date {
+            to_timestamp(
+                &self.date.text(),
+                self.stamp_zone.selection() == 1,
+                self.stamp_unit.selection() == 1,
+            )
+            .map(|stamp| stamp.to_string())
+        } else {
+            to_date(
+                &self.timestamp.text(),
+                self.unit.selection(),
+                self.date_zone.selection() == 1,
+            )
+        };
+        unsafe { EnableWindow(self.copy, i32::from(result.is_ok())) };
         match result {
             Ok(text) => {
-                set_text(destination, &text);
-                self.ui.status("转换完成。");
+                set_text(self.result, &text);
+                if report {
+                    self.ui.status("已转换。")
+                }
             }
             Err(error) => {
-                set_text(destination, "");
-                self.ui.status_error(error);
+                set_text(self.result, "");
+                if report {
+                    self.ui.status_error(error)
+                }
             }
         }
     }
@@ -412,38 +436,28 @@ impl BatchResult {
         batch
     }
 
-    fn layout(&self, ui: Ui, width: i32, height: i32, top: i32, fields: [Field; 3]) {
-        let mut x = PAGE_PADDING;
-        for (field, field_width) in fields.into_iter().zip([148, 116, 136]) {
-            field.layout(ui, x, top, field_width);
-            x += field_width + COLUMN_GAP;
-        }
-        ui.place(self.generate, x, top + FIELD_TOP, 96, CONTROL_HEIGHT);
-
-        let header_top = top + FIELD_TOP + CONTROL_HEIGHT + 24;
-        let result_top = header_top + CONTROL_HEIGHT + 10;
-        let size = width - 2 * PAGE_PADDING;
-        let copy_width = 96;
+    fn layout(&self, ui: Ui, x: i32, top: i32, width: i32, height: i32) {
         ui.place(
-            self.title,
-            PAGE_PADDING,
-            header_top + 6,
-            size - copy_width - COLUMN_GAP,
-            24,
-        );
-        ui.place(
-            self.copy,
-            width - PAGE_PADDING - copy_width,
-            header_top,
-            copy_width,
+            self.generate,
+            crate::ui::TOOLBAR_START,
+            crate::ui::TOOLBAR_TOP,
+            68,
             CONTROL_HEIGHT,
         );
         ui.place(
+            self.copy,
+            crate::ui::TOOLBAR_START + 74,
+            crate::ui::TOOLBAR_TOP,
+            82,
+            CONTROL_HEIGHT,
+        );
+        ui.place(self.title, x, top, width, 20);
+        ui.place(
             self.result,
-            PAGE_PADDING,
-            result_top,
-            size,
-            height - result_top - PAGE_BOTTOM,
+            x,
+            top + 24,
+            width,
+            height - top - 24 - PAGE_BOTTOM,
         );
     }
 
@@ -458,7 +472,6 @@ impl BatchResult {
 
 pub struct UuidPage {
     ui: Ui,
-    title: HWND,
     separator: Field,
     case: Field,
     count: Field,
@@ -470,28 +483,33 @@ impl UuidPage {
         let ui = Ui::new(parent);
         let page = Self {
             ui,
-            title: ui.make(Kind::Title, "随机 UUID", 0),
             separator: Field::new(ui, "分隔符", Kind::Combo, "", 0),
             case: Field::new(ui, "字母大小写", Kind::Combo, "", 0),
             count: Field::new(ui, "数量（1–10000）", Kind::Input, "10", 0),
             batch: BatchResult::new(ui, 301),
         };
         page.separator
-            .options(&["连字符  -", "下划线  _", "无分隔符"], 0);
+            .options(&["连字符  -", "下划线  _", "无分隔符"], 2);
         page.case.options(&["小写", "大写"], 0);
         page
     }
 
     pub fn layout(&self, width: i32, height: i32) {
-        let size = width - 2 * PAGE_PADDING;
-        self.ui
-            .place(self.title, PAGE_PADDING, TITLE_TOP, size, TITLE_HEIGHT);
+        let mut x = PAGE_PADDING;
+        let top = crate::ui::TOOLBAR_HEIGHT + 14;
+        for (field, field_width) in [self.separator, self.case, self.count]
+            .into_iter()
+            .zip([148, 116, 136])
+        {
+            field.layout(self.ui, x, top, field_width);
+            x += field_width + COLUMN_GAP;
+        }
         self.batch.layout(
             self.ui,
-            width,
+            PAGE_PADDING,
+            top + 64,
+            width - 2 * PAGE_PADDING,
             height,
-            FORM_TOP,
-            [self.separator, self.case, self.count],
         );
     }
 
@@ -500,18 +518,20 @@ impl UuidPage {
             return;
         }
         match id {
-            301 => {
-                if let Some(count) = batch_count(self.ui, self.count) {
-                    let text = generate_uuids(
-                        self.separator.selection(),
-                        self.case.selection() == 1,
-                        count,
-                    );
-                    self.batch.set(self.ui, text, count);
-                }
-            }
+            301 => self.generate(),
             302 => copy_result(self.ui, &self.batch.text),
             _ => {}
+        }
+    }
+
+    pub fn generate(&mut self) {
+        if let Some(count) = batch_count(self.ui, self.count) {
+            let text = generate_uuids(
+                self.separator.selection(),
+                self.case.selection() == 1,
+                count,
+            );
+            self.batch.set(self.ui, text, count);
         }
     }
 }
@@ -545,7 +565,6 @@ fn generate_uuids(separator: usize, uppercase: bool, count: usize) -> String {
 
 pub struct IdentityPage {
     ui: Ui,
-    title: HWND,
     hint: HWND,
     province: Field,
     district: Field,
@@ -561,7 +580,6 @@ impl IdentityPage {
         let ui = Ui::new(parent);
         let page = Self {
             ui,
-            title: ui.make(Kind::Title, "身份证号生成", 0),
             hint: ui.make(
                 Kind::Hint,
                 "生成中国大陆 18 位身份证号测试样本，请勿用于身份认证。",
@@ -591,31 +609,65 @@ impl IdentityPage {
 
     pub fn layout(&self, width: i32, height: i32) {
         let size = width - 2 * PAGE_PADDING;
-        self.ui
-            .place(self.title, PAGE_PADDING, TITLE_TOP, size, TITLE_HEIGHT);
-        self.ui.place(self.hint, PAGE_PADDING, 68, size, 22);
-        let area_top = 105;
-        let province_width = 148;
-        let gender_width = 116;
-        let district_width = (size - province_width - gender_width - 2 * COLUMN_GAP).min(440);
-        let district_left = PAGE_PADDING + province_width + COLUMN_GAP;
-        self.province
-            .layout(self.ui, PAGE_PADDING, area_top, province_width);
-        self.district
-            .layout(self.ui, district_left, area_top, district_width);
-        self.gender.layout(
-            self.ui,
-            district_left + district_width + COLUMN_GAP,
-            area_top,
-            gender_width,
-        );
-        self.batch.layout(
-            self.ui,
-            width,
-            height,
-            180,
-            [self.age_from, self.age_to, self.count],
-        );
+        let top = crate::ui::TOOLBAR_HEIGHT + 14;
+        if size >= 800 {
+            let controls = 258;
+            let row_width = (controls - COLUMN_GAP) / 2;
+            self.province.layout(self.ui, PAGE_PADDING, top, controls);
+            self.district
+                .layout(self.ui, PAGE_PADDING, top + 55, controls);
+            for (row, pair) in [[self.gender, self.count], [self.age_from, self.age_to]]
+                .into_iter()
+                .enumerate()
+            {
+                let y = top + 110 + row as i32 * 55;
+                for (column, field) in pair.into_iter().enumerate() {
+                    field.layout(
+                        self.ui,
+                        PAGE_PADDING + column as i32 * (row_width + COLUMN_GAP),
+                        y,
+                        row_width,
+                    );
+                }
+            }
+            self.ui
+                .place(self.hint, PAGE_PADDING, top + 224, controls, 40);
+            let result_x = PAGE_PADDING + controls + 18;
+            self.batch.layout(
+                self.ui,
+                result_x,
+                top,
+                width - PAGE_PADDING - result_x,
+                height,
+            );
+        } else {
+            let province_width = 142;
+            let gender_width = 100;
+            let district_width = size - province_width - gender_width - 2 * COLUMN_GAP;
+            self.province
+                .layout(self.ui, PAGE_PADDING, top, province_width);
+            self.district.layout(
+                self.ui,
+                PAGE_PADDING + province_width + COLUMN_GAP,
+                top,
+                district_width,
+            );
+            self.gender.layout(
+                self.ui,
+                width - PAGE_PADDING - gender_width,
+                top,
+                gender_width,
+            );
+            for (index, field) in [self.age_from, self.age_to, self.count]
+                .into_iter()
+                .enumerate()
+            {
+                field.layout(self.ui, PAGE_PADDING + index as i32 * 132, top + 55, 122);
+            }
+            self.ui.place(self.hint, PAGE_PADDING, top + 111, size, 20);
+            self.batch
+                .layout(self.ui, PAGE_PADDING, top + 139, size, height);
+        }
     }
 
     pub fn command(&mut self, id: u16, notification: u16) {
@@ -634,7 +686,7 @@ impl IdentityPage {
         }
     }
 
-    fn generate(&mut self) {
+    pub fn generate(&mut self) {
         let Some(count) = batch_count(self.ui, self.count) else {
             return;
         };

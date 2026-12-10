@@ -49,7 +49,6 @@ struct ToolRow {
 
 pub struct SettingsPage {
     ui: Ui,
-    title: HWND,
     tabs: [HWND; 3],
     tab: Cell<usize>,
     floating: Cell<bool>,
@@ -90,7 +89,6 @@ impl SettingsPage {
         let palette = preferences::color_scheme();
         let page = Self {
             ui,
-            title: ui.make(Kind::Title, "设置", 0),
             tabs: std::array::from_fn(|i| {
                 ui.make(
                     Kind::Button,
@@ -100,12 +98,8 @@ impl SettingsPage {
             }),
             tab: Cell::new(0),
             floating: Cell::new(preferences::ball_enabled()),
-            tools_heading: ui.make(Kind::Section, "侧栏工具", 0),
-            tools_hint: ui.make(
-                Kind::Hint,
-                "调整上下顺序，或选择每个工具是否显示在侧栏。",
-                0,
-            ),
+            tools_heading: ui.make(Kind::Section, "工具菜单", 0),
+            tools_hint: ui.make(Kind::Hint, "调整工具在菜单中的显示状态和顺序。", 0),
             tools: std::array::from_fn(|i| ToolRow {
                 name: ui.make(Kind::Label, "", 0),
                 visibility: ui.make(Kind::Button, "", TOOL_BASE + i as u16),
@@ -204,40 +198,44 @@ impl SettingsPage {
     }
 
     pub fn layout(&self, width: i32) {
-        let x = 28;
-        let right = (width - 28).min(720);
+        let x = ui::WORKSPACE_INSET;
+        let right = (width - x).min(720);
         let toggle_width = 96;
         let toggle_x = right - toggle_width;
         let text_width = toggle_x - x - 16;
-        self.ui.place(self.title, x, 24, right - x, 39);
         for (i, &tab) in self.tabs.iter().enumerate() {
-            self.ui.place(tab, x + i as i32 * 119, 80, 110, 33);
+            self.ui.place(
+                tab,
+                ui::TOOLBAR_START + i as i32 * 105,
+                ui::TOOLBAR_TOP,
+                99,
+                28,
+            );
         }
+        self.ui.place(self.color_label, x, 54, text_width - 168, 24);
+        self.ui.place(self.scheme, toggle_x - 166, 50, 154, 194);
         self.ui
-            .place(self.color_label, x, 151, text_width - 168, 24);
-        self.ui.place(self.scheme, toggle_x - 166, 148, 154, 194);
-        self.ui
-            .place(self.pick_color, toggle_x, 148, toggle_width, 34);
-        self.ui.place(self.ball_label, x, 216, text_width - 140, 26);
-        self.ui.place(self.ball_hint, x, 252, right - x, 22);
-        self.ui.place(self.ball, toggle_x, 214, toggle_width, 34);
-        self.ui.place(self.collapse, toggle_x - 144, 214, 132, 34);
-        self.ui.place(self.docking_label, x, 301, text_width, 26);
-        self.ui.place(self.docking_hint, x, 337, right - x, 22);
-        self.ui.place(self.docking, toggle_x, 299, toggle_width, 34);
-        self.ui.place(self.startup_label, x, 386, text_width, 26);
-        self.ui.place(self.startup_hint, x, 422, right - x, 22);
-        self.ui.place(self.startup, toggle_x, 384, toggle_width, 34);
+            .place(self.pick_color, toggle_x, 50, toggle_width, 28);
+        self.ui.place(self.ball_label, x, 100, text_width - 140, 22);
+        self.ui.place(self.ball_hint, x, 126, right - x, 20);
+        self.ui.place(self.ball, toggle_x, 96, toggle_width, 28);
+        self.ui.place(self.collapse, toggle_x - 144, 96, 132, 28);
+        self.ui.place(self.docking_label, x, 163, text_width, 22);
+        self.ui.place(self.docking_hint, x, 189, right - x, 20);
+        self.ui.place(self.docking, toggle_x, 159, toggle_width, 28);
+        self.ui.place(self.startup_label, x, 226, text_width, 22);
+        self.ui.place(self.startup_hint, x, 252, right - x, 20);
+        self.ui.place(self.startup, toggle_x, 222, toggle_width, 28);
 
-        self.ui.place(self.tools_heading, x, 140, text_width, 27);
-        self.ui.place(self.tools_hint, x, 174, right - x, 24);
+        self.ui.place(self.tools_heading, x, 52, text_width, 22);
+        self.ui.place(self.tools_hint, x, 76, right - x, 20);
         let tools_right = right.min(x + 520);
         for (i, row) in self.tools.iter().enumerate() {
-            let y = 207 + i as i32 * 39;
-            self.ui.place(row.name, x, y + 6, tools_right - x - 242, 24);
-            self.ui.place(row.visibility, tools_right - 226, y, 82, 32);
-            self.ui.place(row.up, tools_right - 134, y, 62, 32);
-            self.ui.place(row.down, tools_right - 62, y, 62, 32);
+            let y = 101 + i as i32 * 34;
+            self.ui.place(row.name, x, y + 4, tools_right - x - 242, 22);
+            self.ui.place(row.visibility, tools_right - 226, y, 82, 28);
+            self.ui.place(row.up, tools_right - 134, y, 62, 28);
+            self.ui.place(row.down, tools_right - 62, y, 62, 28);
         }
         for (row, (heading, hint, button)) in [
             (self.version_label, self.version_hint, self.check_now),
@@ -247,12 +245,12 @@ impl SettingsPage {
         .into_iter()
         .enumerate()
         {
-            let y = 148 + row as i32 * 90;
-            self.ui.place(heading, x, y, text_width - 100, 28);
-            self.ui.place(hint, x, y + 38, right - x, 22);
-            self.ui.place(button, right - 110, y, 110, 34);
+            let y = 52 + row as i32 * 62;
+            self.ui.place(heading, x, y + 3, text_width - 100, 22);
+            self.ui.place(hint, x, y + 30, right - x, 20);
+            self.ui.place(button, right - 110, y, 110, 28);
         }
-        self.ui.place(self.guide, right - 220, 328, 100, 34);
+        self.ui.place(self.guide, right - 220, 176, 100, 28);
     }
 
     pub fn set_floating(&self, enabled: bool, docking: bool) {

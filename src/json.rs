@@ -177,6 +177,55 @@ trait Output {
     ) -> Result<(), ParseError>;
 }
 
+#[derive(Clone, Copy)]
+pub enum TokenKind {
+    Key,
+    String,
+    Number,
+    Literal,
+}
+
+pub fn visit_tokens(
+    input: &str,
+    visit: impl FnMut(TokenKind, std::ops::Range<usize>),
+) -> Result<(), Diagnostic> {
+    struct Tokens<'a, F> {
+        input: &'a str,
+        visit: F,
+    }
+
+    impl<F: FnMut(TokenKind, std::ops::Range<usize>)> Output for Tokens<'_, F> {
+        type Marker = ();
+
+        fn value(
+            &mut self,
+            kind: Kind,
+            span: Span,
+            child: Option<Child<()>>,
+            _: usize,
+        ) -> Result<(), ParseError> {
+            if let Some(key) = child.and_then(|child| child.key) {
+                (self.visit)(TokenKind::Key, key.start..key.end);
+            }
+            if kind == Kind::Scalar {
+                let token = match self.input.as_bytes()[span.start] {
+                    b'"' => TokenKind::String,
+                    b'-' | b'0'..=b'9' => TokenKind::Number,
+                    _ => TokenKind::Literal,
+                };
+                (self.visit)(token, span.start..span.end);
+            }
+            Ok(())
+        }
+
+        fn close(&mut self, _: Kind, _: usize, _: usize, _: ()) -> Result<(), ParseError> {
+            Ok(())
+        }
+    }
+
+    parse(input, Tokens { input, visit }).map(|_| ())
+}
+
 struct TextOutput<'a> {
     source: &'a str,
     text: String,

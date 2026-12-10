@@ -9,14 +9,13 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_SETMARGINS, EM_SETREADONLY, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FOCUS,
-    ODS_NOFOCUSRECT, ODS_SELECTED, ODT_COMBOBOX, TVM_SETBKCOLOR, TVM_SETLINECOLOR,
-    TVM_SETTEXTCOLOR, WM_MOUSELEAVE,
+    DRAWITEMSTRUCT, EM_GETFIRSTVISIBLELINE, EM_GETLINECOUNT, EM_GETRECT, EM_LINEINDEX,
+    EM_LINESCROLL, EM_POSFROMCHAR, EM_REPLACESEL, EM_SCROLLCARET, EM_SETMARGINS, EM_SETREADONLY,
+    ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED, ODT_COMBOBOX,
+    TVM_SETBKCOLOR, TVM_SETLINECOLOR, TVM_SETTEXTCOLOR,
 };
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, IsWindowEnabled, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, IsWindowEnabled};
 use windows_sys::Win32::UI::Shell::{
     DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
 };
@@ -25,9 +24,13 @@ use windows_sys::core::{BOOL, PCWSTR};
 use windows_sys::w;
 
 pub const STATUS_ID: u16 = 9;
+pub const WORKSPACE_INSET: i32 = 12;
+pub const TOOLBAR_START: i32 = 154;
+pub const TOOLBAR_TOP: i32 = 6;
+pub const TOOLBAR_HEIGHT: i32 = 40;
+pub const LINE_GUTTER_WIDTH: i32 = 52;
 const KIND_PROPERTY: PCWSTR = w!("OfflineToolbox.Kind");
 const SELECTED_PROPERTY: PCWSTR = w!("OfflineToolbox.Selected");
-const HOT_PROPERTY: PCWSTR = w!("OfflineToolbox.Hot");
 pub const EDIT_LIMIT: usize = 16 * 1024 * 1024;
 const CF_UNICODETEXT: u32 = 13;
 const SS_NOPREFIX: u32 = 0x0080;
@@ -37,10 +40,12 @@ const EM_SETBKGNDCOLOR: u32 = WM_USER + 67;
 const EM_SETEVENTMASK: u32 = WM_USER + 69;
 const EM_SETTEXTMODE: u32 = WM_USER + 89;
 const TM_PLAINTEXT: usize = 1;
+const TM_RICHTEXT: usize = 2;
+const EM_STREAMIN: u32 = WM_USER + 73;
+const SF_RTF: WPARAM = 2;
 const TM_MULTILEVELUNDO: usize = 8;
 const ENM_CHANGE: LPARAM = 1;
 const FIELD_SUBCLASS: usize = 1;
-const NAV_SUBCLASS: usize = 1;
 const TREE_FRAME: usize = 0;
 
 const BLACK: COLORREF = rgb(0, 0, 0);
@@ -100,7 +105,6 @@ fn readable_accent(color: COLORREF) -> COLORREF {
 #[derive(Clone, Copy)]
 struct Palette {
     paper: COLORREF,
-    rail: COLORREF,
     ink: COLORREF,
     muted: COLORREF,
     output: COLORREF,
@@ -111,13 +115,6 @@ struct Palette {
     focus: COLORREF,
     selection: COLORREF,
     workspace_rule: COLORREF,
-    rail_rule: COLORREF,
-    rail_hot: COLORREF,
-    rail_active: COLORREF,
-    rail_active_hot: COLORREF,
-    rail_focus: COLORREF,
-    rail_active_text: COLORREF,
-    rail_marker: COLORREF,
 }
 
 impl Palette {
@@ -131,11 +128,8 @@ impl Palette {
         let accent = readable_accent(chosen);
         let hue = mix(chosen, accent, 65);
         let paper = mix(rgb(250, 251, 253), hue, 2);
-        let rail = mix(rgb(20, 34, 48), hue, 10);
-        let rail_active = mix(rail, accent, 30);
         Self {
             paper,
-            rail,
             ink: mix(rgb(24, 39, 54), hue, 6),
             muted: mix(rgb(82, 99, 117), hue, 8),
             output: mix(WHITE, hue, 2),
@@ -146,13 +140,6 @@ impl Palette {
             focus: mix(accent, WHITE, 22),
             selection: mix(WHITE, hue, 10),
             workspace_rule: mix(paper, hue, 10),
-            rail_rule: mix(rail, WHITE, 15),
-            rail_hot: mix(rail, WHITE, 8),
-            rail_active,
-            rail_active_hot: mix(rail_active, WHITE, 8),
-            rail_focus: mix(hue, WHITE, 46),
-            rail_active_text: mix(hue, WHITE, 79),
-            rail_marker: mix(hue, WHITE, 65),
         }
     }
 }
@@ -170,8 +157,6 @@ pub enum Kind {
     Editor,
     Output,
     Combo,
-    Nav,
-    Brand,
     Status,
 }
 
@@ -182,7 +167,6 @@ struct Theme {
     section: HFONT,
     hint: HFONT,
     mono: HFONT,
-    brand: HFONT,
     palette: Cell<Palette>,
     rich_edit: OnceCell<bool>,
 }
@@ -221,10 +205,9 @@ impl Theme {
                 dpi,
                 regular: font(15, 400, w!("Microsoft YaHei UI")),
                 title: font(28, 700, w!("Microsoft YaHei UI")),
-                section: font(17, 600, w!("Microsoft YaHei UI")),
+                section: font(15, 600, w!("Microsoft YaHei UI")),
                 hint: font(13, 400, w!("Microsoft YaHei UI")),
                 mono: font(15, 400, w!("Consolas")),
-                brand: font(21, 700, w!("Microsoft YaHei UI")),
                 palette: Cell::new(Palette::new(0, 0)),
                 rich_edit: OnceCell::new(),
             }
@@ -235,14 +218,7 @@ impl Theme {
 impl Drop for Theme {
     fn drop(&mut self) {
         unsafe {
-            for object in [
-                self.regular,
-                self.title,
-                self.section,
-                self.hint,
-                self.mono,
-                self.brand,
-            ] {
+            for object in [self.regular, self.title, self.section, self.hint, self.mono] {
                 DeleteObject(object);
             }
         }
@@ -274,10 +250,6 @@ pub fn workspace_rule() -> COLORREF {
     palette().workspace_rule
 }
 
-pub fn rail_rule() -> COLORREF {
-    palette().rail_rule
-}
-
 fn solid_brush(dc: HDC, color: COLORREF) -> HBRUSH {
     unsafe {
         SetDCBrushColor(dc, color);
@@ -290,8 +262,22 @@ pub fn paper_brush(dc: HDC) -> HBRUSH {
     solid_brush(dc, palette().paper)
 }
 
-pub fn rail_brush(dc: HDC) -> HBRUSH {
-    solid_brush(dc, palette().rail)
+pub fn paint_workspace(dc: HDC, bounds: &RECT) {
+    let colors = palette();
+    unsafe {
+        FillRect(dc, bounds, solid_brush(dc, colors.paper));
+        let toolbar = RECT {
+            bottom: scale(TOOLBAR_HEIGHT) - 1,
+            ..*bounds
+        };
+        FillRect(dc, &toolbar, solid_brush(dc, colors.output));
+        let rule = RECT {
+            top: toolbar.bottom,
+            bottom: toolbar.bottom + 1,
+            ..*bounds
+        };
+        FillRect(dc, &rule, solid_brush(dc, colors.workspace_rule));
+    }
 }
 
 pub fn wide(text: &str) -> Vec<u16> {
@@ -312,11 +298,36 @@ impl Ui {
         self.parent
     }
 
+    pub fn client_size(&self) -> (i32, i32) {
+        let mut area = RECT::default();
+        unsafe { GetClientRect(self.parent, &mut area) };
+        (unscale(area.right), unscale(area.bottom))
+    }
+
     pub fn scale(&self, logical: i32) -> i32 {
         scale(logical)
     }
 
     pub fn make(&self, kind: Kind, label: &str, id: u16) -> HWND {
+        self.make_control(kind, label, id, 0, TM_PLAINTEXT)
+    }
+
+    pub fn make_searchable_editor(&self, kind: Kind, id: u16) -> HWND {
+        self.make_control(kind, "", id, ES_NOHIDESEL as u32, TM_PLAINTEXT)
+    }
+
+    pub fn make_rich_output(&self) -> HWND {
+        self.make_control(Kind::Output, "", 0, ES_NOHIDESEL as u32, TM_RICHTEXT)
+    }
+
+    fn make_control(
+        &self,
+        kind: Kind,
+        label: &str,
+        id: u16,
+        extra_style: u32,
+        mode: WPARAM,
+    ) -> HWND {
         with_theme(|theme| unsafe {
             let editor = matches!(kind, Kind::Editor | Kind::Output);
             let rich_edit = editor
@@ -325,15 +336,10 @@ impl Ui {
                         .is_null()
                 });
             let (class, styles, extra) = match kind {
-                Kind::Label
-                | Kind::Hint
-                | Kind::Title
-                | Kind::Section
-                | Kind::Brand
-                | Kind::Status => (w!("STATIC"), SS_NOPREFIX, 0),
-                Kind::Button | Kind::Primary | Kind::Nav => {
-                    (w!("BUTTON"), WS_TABSTOP | BS_OWNERDRAW as u32, 0)
+                Kind::Label | Kind::Hint | Kind::Title | Kind::Section | Kind::Status => {
+                    (w!("STATIC"), SS_NOPREFIX, 0)
                 }
+                Kind::Button | Kind::Primary => (w!("BUTTON"), WS_TABSTOP | BS_OWNERDRAW as u32, 0),
                 Kind::Input => (w!("EDIT"), WS_TABSTOP | ES_AUTOHSCROLL as u32, 0),
                 Kind::Editor | Kind::Output => {
                     let class = if rich_edit {
@@ -370,7 +376,7 @@ impl Ui {
                 extra,
                 class,
                 wide(if editor { "" } else { label }).as_ptr(),
-                WS_CHILD | WS_VISIBLE | styles,
+                WS_CHILD | WS_VISIBLE | styles | extra_style,
                 0,
                 0,
                 0,
@@ -386,11 +392,10 @@ impl Ui {
                 Kind::Section => theme.section,
                 Kind::Hint | Kind::Status => theme.hint,
                 Kind::Editor | Kind::Output => theme.mono,
-                Kind::Brand => theme.brand,
                 _ => theme.regular,
             };
             if rich_edit {
-                SendMessageW(hwnd, EM_SETTEXTMODE, TM_PLAINTEXT | TM_MULTILEVELUNDO, 0);
+                SendMessageW(hwnd, EM_SETTEXTMODE, mode | TM_MULTILEVELUNDO, 0);
                 SendMessageW(hwnd, EM_EXLIMITTEXT, 0, EDIT_LIMIT as isize);
                 SendMessageW(hwnd, EM_SETEVENTMASK, 0, ENM_CHANGE);
                 let background = if matches!(kind, Kind::Output) {
@@ -422,9 +427,6 @@ impl Ui {
                     SendMessageW(hwnd, CB_SETITEMHEIGHT, 0, scale(28) as LPARAM);
                     SetWindowSubclass(hwnd, Some(field_proc), FIELD_SUBCLASS, kind as usize);
                 }
-                Kind::Nav => {
-                    SetWindowSubclass(hwnd, Some(nav_proc), NAV_SUBCLASS, 0);
-                }
                 _ => {}
             }
             if editor {
@@ -432,6 +434,16 @@ impl Ui {
             }
             hwnd
         })
+    }
+
+    pub fn make_line_numbers(&self, editor: HWND) -> HWND {
+        let gutter = self.make(Kind::Hint, "", 0);
+        unsafe {
+            if SetWindowSubclass(gutter, Some(line_number_proc), 0, editor as usize) != 0 {
+                SetWindowSubclass(editor, Some(numbered_editor_proc), 0, gutter as usize);
+            }
+        }
+        gutter
     }
 
     pub fn place(&self, hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
@@ -554,9 +566,7 @@ pub fn control_color(msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         let kind = GetPropW(hwnd, KIND_PROPERTY) as usize;
         let active = !GetPropW(hwnd, SELECTED_PROPERTY).is_null();
         let colors = palette();
-        let (ink, background) = if kind == Kind::Brand as usize {
-            (WHITE, colors.rail)
-        } else if kind == Kind::Input as usize && read_only(hwnd) {
+        let (ink, background) = if kind == Kind::Input as usize && read_only(hwnd) {
             (colors.ink, colors.read_only)
         } else if kind == Kind::Output as usize {
             (colors.ink, colors.output)
@@ -583,42 +593,20 @@ pub fn draw_button(lparam: LPARAM) -> LRESULT {
             return 1;
         }
         let kind = GetPropW(item.hwndItem, KIND_PROPERTY) as usize;
-        let nav = kind == Kind::Nav as usize;
         let primary = kind == Kind::Primary as usize;
         let active = !GetPropW(item.hwndItem, SELECTED_PROPERTY).is_null();
-        let hot = nav && !GetPropW(item.hwndItem, HOT_PROPERTY).is_null();
         let pushed = item.itemState & ODS_SELECTED != 0;
         let disabled = item.itemState & ODS_DISABLED != 0;
         let keyboard_focus = item.itemState & (ODS_FOCUS | ODS_NOFOCUSRECT) == ODS_FOCUS
             && SendMessageW(item.hwndItem, WM_QUERYUISTATE, 0, 0) as u32 & UISF_HIDEFOCUS == 0;
         let colors = palette();
-        let (fill, edge, ink) = if nav {
-            let fill = match (active, hot || pushed) {
-                (true, true) => colors.rail_active_hot,
-                (true, false) => colors.rail_active,
-                (false, true) => colors.rail_hot,
-                (false, false) => colors.rail,
-            };
-            (
-                fill,
-                if keyboard_focus {
-                    colors.rail_focus
-                } else {
-                    fill
-                },
-                if active {
-                    colors.rail_active_text
-                } else {
-                    rgb(213, 226, 237)
-                },
-            )
-        } else if disabled {
+        let (fill, edge, ink) = if disabled {
             (
                 mix(colors.paper, colors.muted, 6),
                 colors.edge,
                 colors.muted,
             )
-        } else if primary || active {
+        } else if primary {
             let fill = if pushed {
                 colors.pressed
             } else {
@@ -630,10 +618,14 @@ pub fn draw_button(lparam: LPARAM) -> LRESULT {
                 WHITE,
             )
         } else {
-            let fill = if pushed { colors.selection } else { WHITE };
+            let fill = if pushed || active {
+                colors.selection
+            } else {
+                WHITE
+            };
             (
                 fill,
-                if keyboard_focus {
+                if keyboard_focus || active {
                     colors.accent
                 } else {
                     colors.edge
@@ -644,24 +636,7 @@ pub fn draw_button(lparam: LPARAM) -> LRESULT {
 
         let hdc = item.hDC;
         let mut bounds = item.rcItem;
-        let background = if nav { colors.rail } else { colors.paper };
-        draw_rounded_surface(hdc, &bounds, background, fill, edge);
-        if active && nav {
-            let rect = RECT {
-                left: bounds.left + scale(3),
-                top: bounds.top + scale(11),
-                right: bounds.left + scale(6),
-                bottom: bounds.bottom - scale(11),
-            };
-            FillRect(hdc, &rect, solid_brush(hdc, colors.rail_marker));
-        }
-
-        let align = if nav {
-            bounds.left += scale(17);
-            DT_LEFT
-        } else {
-            DT_CENTER
-        };
+        draw_rounded_surface(hdc, &bounds, colors.paper, fill, edge);
         let mut label = [0; 96];
         let length = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32).max(0);
         draw_control_text(
@@ -670,47 +645,9 @@ pub fn draw_button(lparam: LPARAM) -> LRESULT {
             &label[..length as usize],
             &mut bounds,
             ink,
-            align,
+            DT_CENTER,
         );
         1
-    }
-}
-
-unsafe extern "system" fn nav_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-    id: usize,
-    _data: usize,
-) -> LRESULT {
-    unsafe {
-        match message {
-            WM_MOUSEMOVE if GetPropW(hwnd, HOT_PROPERTY).is_null() => {
-                let mut track = TRACKMOUSEEVENT {
-                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                if TrackMouseEvent(&mut track) != 0 {
-                    SetPropW(hwnd, HOT_PROPERTY, 1usize as HANDLE);
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
-                }
-            }
-            WM_MOUSELEAVE => {
-                RemovePropW(hwnd, HOT_PROPERTY);
-                InvalidateRect(hwnd, std::ptr::null(), 0);
-            }
-            WM_NCDESTROY => {
-                RemoveWindowSubclass(hwnd, Some(nav_proc), id);
-                RemovePropW(hwnd, HOT_PROPERTY);
-                RemovePropW(hwnd, KIND_PROPERTY);
-                RemovePropW(hwnd, SELECTED_PROPERTY);
-            }
-            _ => {}
-        }
-        DefSubclassProc(hwnd, message, wparam, lparam)
     }
 }
 
@@ -812,6 +749,137 @@ unsafe extern "system" fn field_proc(
             _ => {}
         }
         native
+    }
+}
+
+unsafe extern "system" fn numbered_editor_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    gutter: usize,
+) -> LRESULT {
+    unsafe {
+        if message == WM_NCDESTROY {
+            RemoveWindowSubclass(hwnd, Some(numbered_editor_proc), id);
+        }
+        let result = DefSubclassProc(hwnd, message, wparam, lparam);
+        if matches!(
+            message,
+            WM_PAINT
+                | WM_SIZE
+                | WM_SETTEXT
+                | WM_VSCROLL
+                | WM_MOUSEWHEEL
+                | EM_SCROLLCARET
+                | EM_LINESCROLL
+                | EM_REPLACESEL
+        ) {
+            InvalidateRect(gutter as HWND, std::ptr::null(), 0);
+        }
+        result
+    }
+}
+
+unsafe extern "system" fn line_number_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    editor: usize,
+) -> LRESULT {
+    unsafe {
+        match message {
+            WM_PAINT => {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut paint);
+                paint_line_numbers(hwnd, editor as HWND, dc);
+                EndPaint(hwnd, &paint);
+                return 0;
+            }
+            WM_PRINTCLIENT => {
+                paint_line_numbers(hwnd, editor as HWND, wparam as HDC);
+                return 0;
+            }
+            WM_ERASEBKGND => return 1,
+            WM_NCDESTROY => RemoveWindowSubclass(hwnd, Some(line_number_proc), id),
+            _ => 0,
+        };
+        DefSubclassProc(hwnd, message, wparam, lparam)
+    }
+}
+
+fn paint_line_numbers(hwnd: HWND, editor: HWND, dc: HDC) {
+    unsafe {
+        let mut bounds = RECT::default();
+        if dc.is_null() || GetClientRect(hwnd, &mut bounds) == 0 {
+            return;
+        }
+        let colors = palette();
+        FillRect(dc, &bounds, solid_brush(dc, colors.paper));
+        if IsWindow(editor) == 0 {
+            return;
+        }
+        let mut origin = POINT::default();
+        MapWindowPoints(editor, hwnd, &mut origin, 1);
+        let mut edit_bounds = RECT::default();
+        GetClientRect(editor, &mut edit_bounds);
+        let bottom = bounds.bottom.min(origin.y + edit_bounds.bottom);
+        let state = SaveDC(dc);
+        if state == 0 {
+            return;
+        }
+        IntersectClipRect(dc, 0, origin.y, bounds.right, bottom);
+        let font = SendMessageW(editor, WM_GETFONT, 0, 0) as HFONT;
+        if !font.is_null() {
+            SelectObject(dc, font);
+        }
+        let mut metrics = TEXTMETRICW::default();
+        GetTextMetricsW(dc, &mut metrics);
+        let line_height = metrics.tmHeight.max(1);
+        SetBkMode(dc, TRANSPARENT as i32);
+        SetTextColor(dc, colors.muted);
+
+        let first = SendMessageW(editor, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize;
+        let total = SendMessageW(editor, EM_GETLINECOUNT, 0, 0).max(1) as usize;
+        let mut format = RECT::default();
+        SendMessageW(editor, EM_GETRECT, 0, (&raw mut format) as LPARAM);
+        let mut y = origin.y + format.top;
+        let rich = uses_rich_edit();
+        for line in first..total {
+            let index = SendMessageW(editor, EM_LINEINDEX, line, 0);
+            if index >= 0 && rich {
+                let mut position = POINTL::default();
+                SendMessageW(editor, EM_POSFROMCHAR, (&raw mut position) as WPARAM, index);
+                y = origin.y + position.y;
+            } else if index >= 0 {
+                let position = SendMessageW(editor, EM_POSFROMCHAR, index as WPARAM, 0);
+                if position != -1 {
+                    y = origin.y + ((position >> 16) as i16) as i32;
+                }
+            }
+            if y >= bottom {
+                break;
+            }
+            let mut number = RECT {
+                left: 0,
+                right: bounds.right - scale(7),
+                top: y,
+                bottom: y + line_height,
+            };
+            let label = wide(&(line + 1).to_string());
+            DrawTextW(
+                dc,
+                label.as_ptr(),
+                -1,
+                &mut number,
+                DT_RIGHT | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            y += line_height;
+        }
+        RestoreDC(dc, state);
     }
 }
 
@@ -1043,16 +1111,21 @@ unsafe fn draw_control_text(
     }
 }
 
-pub fn get_text(hwnd: HWND) -> String {
+pub fn get_text_units(hwnd: HWND) -> Vec<u16> {
     unsafe {
         let length = GetWindowTextLengthW(hwnd);
         if length <= 0 {
-            return String::new();
+            return Vec::new();
         }
         let mut buffer = vec![0u16; length as usize + 1];
         let found = GetWindowTextW(hwnd, buffer.as_mut_ptr(), length + 1).max(0);
-        String::from_utf16_lossy(&buffer[..found as usize])
+        buffer.truncate(found as usize);
+        buffer
     }
+}
+
+pub fn get_text(hwnd: HWND) -> String {
+    String::from_utf16_lossy(&get_text_units(hwnd))
 }
 
 pub fn set_text(hwnd: HWND, text: &str) {
@@ -1065,6 +1138,43 @@ pub fn set_code_text(hwnd: HWND, text: &str) {
     let buffer = windows_lines(text);
     unsafe {
         SetWindowTextW(hwnd, buffer.as_ptr());
+    }
+}
+
+#[repr(C, packed(4))]
+struct EditStream {
+    cookie: usize,
+    error: u32,
+    read: unsafe extern "system" fn(usize, *mut u8, i32, *mut i32) -> u32,
+}
+
+unsafe extern "system" fn read_edit_stream(
+    cookie: usize,
+    output: *mut u8,
+    capacity: i32,
+    count: *mut i32,
+) -> u32 {
+    unsafe {
+        let remaining = &mut *(cookie as *mut &[u8]);
+        let length = remaining.len().min(capacity.max(0) as usize);
+        let (chunk, rest) = remaining.split_at(length);
+        copy_nonoverlapping(chunk.as_ptr(), output, length);
+        *remaining = rest;
+        *count = length as i32;
+    }
+    0
+}
+
+pub fn set_rich_text(hwnd: HWND, rtf: &str) -> bool {
+    let mut input = rtf.as_bytes();
+    let mut stream = EditStream {
+        cookie: (&raw mut input) as usize,
+        error: 0,
+        read: read_edit_stream,
+    };
+    unsafe {
+        let loaded = SendMessageW(hwnd, EM_STREAMIN, SF_RTF, (&raw mut stream) as LPARAM);
+        loaded > 0 && stream.error == 0
     }
 }
 

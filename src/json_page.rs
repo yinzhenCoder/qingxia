@@ -1,27 +1,18 @@
 #[path = "json_history.rs"]
 mod history;
 use crate::json::{self, Diagnostic, Location, Operation, Tree};
+use crate::json_search::{self, Action, SearchBar, selection};
+use crate::json_tree::{MORE_CHILDREN, TreeView};
 use crate::ui::{self, Kind, Ui};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::mem::size_of;
-use std::ptr::{null, null_mut};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::UI::Controls::{
-    CCM_SETUNICODEFORMAT, EM_GETSEL, EM_LINEINDEX, EM_REPLACESEL, EM_SCROLLCARET, EM_SETSEL,
-    HTREEITEM, ICC_TREEVIEW_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, NMHDR,
-    NMTREEVIEWW, SetWindowTheme, TVE_EXPAND, TVGN_CARET, TVGN_CHILD, TVGN_PARENT, TVGN_PREVIOUS,
-    TVI_FIRST, TVI_LAST, TVI_ROOT, TVIF_CHILDREN, TVIF_PARAM, TVIF_TEXT, TVINSERTSTRUCTW,
-    TVINSERTSTRUCTW_0, TVITEMW, TVM_DELETEITEM, TVM_EXPAND, TVM_GETNEXTITEM, TVM_INSERTITEMW,
-    TVM_SELECTITEM, TVM_SETEXTENDEDSTYLE, TVM_SETITEMHEIGHT, TVN_ITEMEXPANDINGW,
-    TVS_EX_DOUBLEBUFFER, TVS_HASBUTTONS, TVS_HASLINES, TVS_LINESATROOT, TVS_SHOWSELALWAYS,
-    WC_TREEVIEWW,
-};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows_sys::Win32::UI::Controls::{EM_LINEINDEX, EM_REPLACESEL, EM_SCROLLCARET, EM_SETSEL};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BN_CLICKED, CB_SETCURSEL, CBN_SELCHANGE, CreateWindowExW, EN_CHANGE, KillTimer, PostMessageW,
-    SendMessageW, SetTimer, WM_APP, WM_GETFONT, WM_SETFONT, WM_TIMER, WS_CHILD, WS_TABSTOP,
+    BN_CLICKED, CB_SETCURSEL, CBN_SELCHANGE, EN_CHANGE, KillTimer, PostMessageW, SendMessageW,
+    SetTimer, WM_APP, WM_TIMER,
 };
 
 const FORMAT: u16 = 100;
@@ -33,14 +24,13 @@ const CLEAR: u16 = 105;
 const TOGGLE_TREE: u16 = 106;
 const COPY: u16 = 107;
 const INPUT: u16 = 108;
-const TREE: u16 = 109;
 const HISTORY: u16 = 110;
+const TEXT_VIEW: u16 = 117;
 const AUTO_TIMER: usize = 1;
 const JOB_DONE: u32 = WM_APP + 30;
-const MORE_CHILDREN: u32 = WM_APP + 31;
-const CHILD_BATCH: usize = 256;
-const ACTION_HEIGHT: i32 = 34;
-const ACTION_GAP: i32 = 8;
+const ACTION_HEIGHT: i32 = 28;
+const ACTION_GAP: i32 = 6;
+const GUTTER_WIDTH: i32 = ui::LINE_GUTTER_WIDTH;
 
 #[derive(Clone, Copy)]
 enum Job {
@@ -167,20 +157,6 @@ fn editor_change(
     })
 }
 
-fn selection(input: HWND) -> [u32; 2] {
-    let mut start = 0u32;
-    let mut end = 0u32;
-    unsafe {
-        SendMessageW(
-            input,
-            EM_GETSEL,
-            (&raw mut start) as usize,
-            (&raw mut end) as isize,
-        );
-    }
-    [start, end]
-}
-
 // Parsing and disk I/O share the one in-flight worker. A burst of edits queues
 // only the most recent revision, without starting more threads.
 fn process(job: Job, source: Source) -> Result<Completed, Diagnostic> {
@@ -250,9 +226,14 @@ struct PendingJob {
     result: Receiver<Result<Completed, Diagnostic>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchScope {
+    Input,
+    Result,
+}
+
 pub struct JsonPage {
     ui: Ui,
-    title: HWND,
     operations: [HWND; 4],
     history: HWND,
     entries: Vec<history::Entry>,
@@ -263,24 +244,27 @@ pub struct JsonPage {
     paste: HWND,
     clear: HWND,
     input: HWND,
+    input_lines: HWND,
     result_label: HWND,
     toggle_tree: HWND,
+    text_view: HWND,
     copy: HWND,
     text: HWND,
-    tree: HWND,
+    result_lines: HWND,
+    tree: TreeView,
+    search: SearchBar,
+    search_scope: SearchScope,
     input_revision: u64,
     result_revision: u64,
     result: Option<ResultData>,
     tree_visible: bool,
     text_loaded: bool,
     pending: Option<PendingJob>,
-    more: Option<(HTREEITEM, usize)>,
 }
 
 impl JsonPage {
     pub fn new(parent: HWND) -> Self {
         let ui = Ui::new(parent);
-        let title = ui.make(Kind::Title, "JSON 格式美化", 0);
         let operations = [
             ui.make(Kind::Primary, "格式化", FORMAT),
             ui.make(Kind::Button, "压缩", COMPACT),
@@ -288,18 +272,21 @@ impl JsonPage {
             ui.make(Kind::Button, "取消转义", UNESCAPE),
         ];
         let history = ui.make(Kind::Combo, "", HISTORY);
-        let input_label = ui.make(Kind::Section, "输入文本", 0);
+        let input_label = ui.make(Kind::Section, "输入", 0);
         let paste = ui.make(Kind::Button, "粘贴", PASTE);
         let clear = ui.make(Kind::Button, "清空", CLEAR);
-        let input = ui.make(Kind::Editor, "", INPUT);
-        let result_label = ui.make(Kind::Section, "处理结果", 0);
+        let input = ui.make_searchable_editor(Kind::Editor, INPUT);
+        let input_lines = ui.make_line_numbers(input);
+        let result_label = ui.make(Kind::Section, "结果", 0);
         let toggle_tree = ui.make(Kind::Button, "树视图", TOGGLE_TREE);
+        let text_view = ui.make(Kind::Button, "文本", TEXT_VIEW);
         let copy = ui.make(Kind::Button, "复制", COPY);
-        let text = ui.make(Kind::Output, "", 0);
-        let tree = create_tree(&ui, result_label);
+        let text = ui.make_searchable_editor(Kind::Output, 0);
+        let result_lines = ui.make_line_numbers(text);
+        let tree = TreeView::new(ui, text);
+        let search = SearchBar::new(ui, Some(["输入", "结果"]));
         let mut page = Self {
             ui,
-            title,
             operations,
             history,
             entries: Vec::new(),
@@ -310,44 +297,65 @@ impl JsonPage {
             paste,
             clear,
             input,
+            input_lines,
             result_label,
             toggle_tree,
+            text_view,
             copy,
             text,
+            result_lines,
             tree,
+            search,
+            search_scope: SearchScope::Input,
             input_revision: 0,
             result_revision: 0,
             result: None,
             tree_visible: false,
             text_loaded: true,
             pending: None,
-            more: None,
         };
         let entries = history::directory()
             .and_then(|p| history::list(&p).ok())
             .unwrap_or_default();
         page.set_entries(entries);
+        page.show_tree(false);
         page.update_buttons();
         page
     }
 
     pub fn layout(&self, width: i32, height: i32) {
-        let inset = 28;
-        let pane_gap = 20;
+        let inset = ui::WORKSPACE_INSET;
+        let pane_gap = 10;
         let content_width = (width - 2 * inset).max(0);
         let ui = &self.ui;
-        ui.place(self.title, inset, 24, (content_width - 160).max(0), 38);
-        ui.place(self.history, width - inset - 150, 26, 150, 340);
-        let mut button_x = inset;
-        for (button, button_width) in self.operations.into_iter().zip([92, 72, 72, 100]) {
-            ui.place(button, button_x, 70, button_width, ACTION_HEIGHT);
+        ui.place(self.history, width - inset - 126, ui::TOOLBAR_TOP, 126, 340);
+        let mut button_x = ui::TOOLBAR_START;
+        for (button, button_width) in self.operations.into_iter().zip([62, 46, 46, 74]) {
+            ui.place(
+                button,
+                button_x,
+                ui::TOOLBAR_TOP,
+                button_width,
+                ACTION_HEIGHT,
+            );
             button_x += button_width + ACTION_GAP;
         }
+        ui.place(
+            self.search.button,
+            button_x,
+            ui::TOOLBAR_TOP,
+            50,
+            ACTION_HEIGHT,
+        );
 
-        let pane_top = 122;
-        let pane_bottom = (height - 18).max(pane_top);
-        let editor_offset = ACTION_HEIGHT + 8;
-        let side_by_side = content_width >= 520;
+        let mut pane_top = 45;
+        if self.search.open {
+            self.search.layout(*ui, inset, width - inset, pane_top);
+            pane_top += json_search::HEIGHT + json_search::GAP;
+        }
+        let pane_bottom = (height - 9).max(pane_top);
+        let editor_offset = ACTION_HEIGHT + 4;
+        let side_by_side = content_width >= 650;
         let input_width = if side_by_side {
             (content_width - pane_gap) / 2
         } else {
@@ -368,40 +376,57 @@ impl JsonPage {
             (inset, input_bottom + pane_gap, content_width)
         };
 
-        ui.place(self.input_label, inset, pane_top + 6, 88, 24);
+        ui.place(self.input_label, inset, pane_top + 4, 50, 21);
         self.place_pane_actions(
             inset + input_width,
             pane_top,
-            [(self.paste, 66), (self.clear, 66)],
+            [(self.paste, 54), (self.clear, 54)],
+        );
+        ui.place(
+            self.input_lines,
+            inset,
+            pane_top + editor_offset,
+            GUTTER_WIDTH,
+            input_bottom - pane_top - editor_offset,
         );
         ui.place(
             self.input,
-            inset,
+            inset + GUTTER_WIDTH,
             pane_top + editor_offset,
-            input_width,
+            input_width - GUTTER_WIDTH,
             input_bottom - pane_top - editor_offset,
         );
-        ui.place(self.result_label, result_x, result_top + 6, 80, 24);
+        ui.place(self.result_label, result_x, result_top + 4, 50, 21);
         self.place_pane_actions(
             result_x + result_width,
             result_top,
-            [(self.toggle_tree, 88), (self.copy, 66)],
+            [
+                (self.text_view, 45),
+                (self.toggle_tree, 70),
+                (self.copy, 54),
+            ],
         );
-        for editor in [self.text, self.tree] {
-            ui.place(
-                editor,
-                result_x,
-                result_top + editor_offset,
-                result_width,
-                pane_bottom - result_top - editor_offset,
-            );
-        }
-        unsafe {
-            SendMessageW(self.tree, TVM_SETITEMHEIGHT, ui.scale(25) as WPARAM, 0);
-        }
+        let result_editor_top = result_top + editor_offset;
+        let result_height = pane_bottom - result_editor_top;
+        ui.place(
+            self.result_lines,
+            result_x,
+            result_editor_top,
+            GUTTER_WIDTH,
+            result_height,
+        );
+        ui.place(
+            self.text,
+            result_x + GUTTER_WIDTH,
+            result_editor_top,
+            result_width - GUTTER_WIDTH,
+            result_height,
+        );
+        self.tree
+            .layout(result_x, result_editor_top, result_width, result_height);
     }
 
-    fn place_pane_actions(&self, right: i32, y: i32, actions: [(HWND, i32); 2]) {
+    fn place_pane_actions<const N: usize>(&self, right: i32, y: i32, actions: [(HWND, i32); N]) {
         let mut x = right;
         for (button, width) in actions.into_iter().rev() {
             x -= width;
@@ -426,6 +451,10 @@ impl JsonPage {
             }
             return;
         }
+        if let Some(action) = SearchBar::command(id, notification) {
+            self.search_action(action, unsafe { GetFocus() });
+            return;
+        }
         if notification != BN_CLICKED as u16 || self.pending.is_some() {
             return;
         }
@@ -437,7 +466,13 @@ impl JsonPage {
             PASTE => return self.paste_input(),
             CLEAR => return self.clear(),
             TOGGLE_TREE if self.error_location.is_some() => return self.locate_error(),
-            TOGGLE_TREE => return self.toggle_view(),
+            TOGGLE_TREE if !self.tree_visible => return self.toggle_view(),
+            TEXT_VIEW if self.tree_visible => {
+                self.load_text();
+                self.show_tree(false);
+                self.ui.status("文本视图");
+                return;
+            }
             COPY => return self.copy_result(),
             _ => return,
         };
@@ -451,46 +486,114 @@ impl JsonPage {
     }
 
     pub fn notify(&mut self, lparam: LPARAM) -> LRESULT {
-        if lparam == 0 {
-            return 0;
+        match &self.result {
+            Some(ResultData::Tree(tree)) => self.tree.notify(lparam, tree),
+            _ => 0,
         }
-        let header = unsafe { &*(lparam as *const NMHDR) };
-        if header.hwndFrom != self.tree || header.code != TVN_ITEMEXPANDINGW {
-            return 0;
-        }
-        let expansion = unsafe { *(lparam as *const NMTREEVIEWW) };
-        if expansion.action != TVE_EXPAND {
-            return 0;
-        }
-        let item = expansion.itemNew.hItem;
-        let index = expansion.itemNew.lParam;
-        if index < 0 {
-            // Replace the placeholder only after the native control returns from its expansion.
-            self.more = Some((item, (-index - 1) as usize));
-            if unsafe { PostMessageW(self.ui.hwnd(), MORE_CHILDREN, 0, 0) } == 0 {
-                self.more = None;
-                self.ui.status_error("暂时无法加载后续条目，请再试一次。");
-            }
-            return 1;
-        }
-        if index > 0 && self.related_item(TVGN_CHILD, item) == 0 {
-            self.load_children(item, (index - 1) as usize);
-        }
-        0
     }
 
-    pub fn message(&mut self, msg: u32, wparam: WPARAM, _lparam: LPARAM) -> Option<LRESULT> {
+    pub fn message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match msg {
+            json_search::SHORTCUT => {
+                let focused = lparam as HWND;
+                let action = self.search.shortcut(wparam as u16, focused)?;
+                self.search_action(action, focused);
+                return Some(1);
+            }
             WM_TIMER if wparam == AUTO_TIMER => {
                 self.stop_timer();
                 self.auto_due = true;
                 self.run_auto();
             }
+            WM_TIMER if wparam == json_search::REFRESH_TIMER => {
+                if let Some(select) = self.search.cancel_refresh() {
+                    let editor = if select {
+                        self.search_editor(self.search_scope)
+                    } else if self.search_scope == SearchScope::Result {
+                        self.load_text();
+                        self.text
+                    } else {
+                        self.input
+                    };
+                    self.search.refresh(editor, select);
+                }
+            }
             JOB_DONE => self.finish_job(),
-            MORE_CHILDREN => self.load_more(),
+            MORE_CHILDREN if wparam == self.tree.hwnd as WPARAM => {
+                if let Some(ResultData::Tree(tree)) = &self.result {
+                    self.tree.load_more(tree);
+                }
+            }
             _ => return None,
         }
         Some(0)
+    }
+
+    fn search_action(&mut self, action: Action, focused: HWND) {
+        match action {
+            Action::Open => {
+                let scope = if focused == self.text || focused == self.tree.hwnd {
+                    SearchScope::Result
+                } else if focused == self.input {
+                    SearchScope::Input
+                } else {
+                    self.search_scope
+                };
+                self.open_search(scope);
+            }
+            Action::Scope(scope) => self.open_search(if scope == 0 {
+                SearchScope::Input
+            } else {
+                SearchScope::Result
+            }),
+            Action::QueryChanged => self.search.schedule_refresh(true),
+            Action::Close => {
+                self.search.show(false);
+                self.layout_current();
+                let control = match self.search_scope {
+                    SearchScope::Input => self.input,
+                    SearchScope::Result if self.tree_visible => self.tree.hwnd,
+                    SearchScope::Result => self.text,
+                };
+                unsafe { SetFocus(control) };
+            }
+            Action::Find { backwards } => {
+                let editor = self.search_editor(self.search_scope);
+                self.search.find(editor, backwards);
+            }
+        }
+    }
+
+    fn layout_current(&self) {
+        let (width, height) = self.ui.client_size();
+        self.layout(width, height);
+    }
+
+    fn open_search(&mut self, scope: SearchScope) {
+        let was_open = self.search.open;
+        self.search_scope = scope;
+        self.search.show(true);
+        self.search
+            .select_scope(usize::from(scope == SearchScope::Result));
+        if !was_open {
+            self.layout_current();
+        }
+        self.search_editor(scope);
+        self.search.focus();
+        self.search.schedule_refresh(true);
+    }
+
+    fn search_editor(&mut self, scope: SearchScope) -> HWND {
+        match scope {
+            SearchScope::Input => self.input,
+            SearchScope::Result => {
+                if self.tree_visible {
+                    self.load_text();
+                    self.show_tree(false);
+                }
+                self.text
+            }
+        }
     }
 
     fn set_entries(&mut self, mut entries: Vec<history::Entry>) {
@@ -503,6 +606,7 @@ impl JsonPage {
     }
 
     fn input_changed(&mut self) {
+        self.search.document_changed(self.input);
         self.input_revision = self.input_revision.wrapping_add(1);
         if self.error_location.take().is_some() {
             ui::set_text(self.toggle_tree, "树视图");
@@ -588,6 +692,7 @@ impl JsonPage {
         self.stop_timer();
         self.auto_due = false;
         ui::set_text(self.input, "");
+        self.search.document_changed(self.input);
         self.reset_output();
         unsafe { SetFocus(self.input) };
         self.ui.status("已清空输入和结果。");
@@ -598,7 +703,8 @@ impl JsonPage {
         self.result = None;
         self.text_loaded = true;
         ui::set_text(self.text, "");
-        self.clear_tree();
+        self.search.document_changed(self.text);
+        self.tree.clear();
         self.show_tree(false);
         self.update_buttons();
     }
@@ -617,13 +723,7 @@ impl JsonPage {
     }
 
     fn toggle_view(&mut self) {
-        if self.tree_visible {
-            self.load_text();
-            self.show_tree(false);
-            self.ui.status("已切换到文本视图。");
-            return;
-        }
-        if self.tree.is_null() {
+        if self.tree.hwnd.is_null() {
             self.ui.status_error("无法创建 Windows 树视图。");
             return;
         }
@@ -741,13 +841,15 @@ impl JsonPage {
                 SendMessageW(self.input, EM_SCROLLCARET, 0, 0);
             }
             self.previous_auto_input = Some(edit.original_hash);
+            self.search.document_changed(self.input);
         }
         if let Some(original) = completed.restored {
             self.input_revision = self.input_revision.wrapping_add(1);
             ui::set_code_text(self.input, &original);
+            self.search.document_changed(self.input);
         }
         self.error_location = None;
-        self.clear_tree();
+        self.tree.clear();
         self.result_revision = self.input_revision;
         self.result = Some(completed.data);
         match pending.job {
@@ -779,6 +881,7 @@ impl JsonPage {
                     // Tree owns source text. Display it only when the user returns to text view.
                     self.text_loaded = false;
                     ui::set_text(self.text, "");
+                    self.search.document_changed(self.text);
                 }
                 self.render_tree();
             }
@@ -802,21 +905,17 @@ impl JsonPage {
             }
         }
         self.text_loaded = true;
+        self.search.document_changed(self.text);
     }
 
     fn show_tree(&mut self, visible: bool) {
         self.tree_visible = visible;
         ui::show(self.text, !visible);
-        ui::show(self.tree, visible);
-        ui::set_text(
-            self.toggle_tree,
-            if visible { "文本视图" } else { "树视图" },
-        );
-    }
-
-    fn clear_tree(&mut self) {
-        self.more = None;
-        unsafe { SendMessageW(self.tree, TVM_DELETEITEM, 0, TVI_ROOT) };
+        ui::show(self.result_lines, !visible);
+        ui::show(self.tree.hwnd, visible);
+        ui::set_text(self.toggle_tree, "树视图");
+        ui::set_selected(self.toggle_tree, visible);
+        ui::set_selected(self.text_view, !visible);
     }
 
     fn update_buttons(&self) {
@@ -825,6 +924,7 @@ impl JsonPage {
             self.paste,
             self.clear,
             self.toggle_tree,
+            self.text_view,
             self.history,
         ]) {
             unsafe { EnableWindow(button, ready.into()) };
@@ -842,18 +942,11 @@ impl JsonPage {
         let Some(ResultData::Tree(tree)) = &self.result else {
             return;
         };
-        let index = tree.root();
-        let root = self.insert_node(tree, index, TVI_ROOT, TVI_LAST);
-        if root == 0 {
+        if !self.tree.render(tree) {
             self.load_text();
             self.show_tree(false);
             self.ui.status_error("无法显示树视图。");
             return;
-        }
-        self.load_children(root, index);
-        unsafe {
-            SendMessageW(self.tree, TVM_EXPAND, TVE_EXPAND as WPARAM, root);
-            SendMessageW(self.tree, TVM_SELECTITEM, TVGN_CARET as WPARAM, root);
         }
         let count = tree.node_count();
         self.show_tree(true);
@@ -862,160 +955,6 @@ impl JsonPage {
 
     fn tree_status(&self, count: usize) {
         self.ui.status(&format!("树视图 · {count} 个节点"));
-    }
-
-    fn load_children(&self, parent: HTREEITEM, index: usize) {
-        let Some(ResultData::Tree(tree)) = &self.result else {
-            return;
-        };
-        if let Some(child) = tree.first_child(index) {
-            self.insert_batch(tree, child, parent, TVI_LAST);
-        }
-    }
-
-    fn load_more(&mut self) {
-        let Some((placeholder, index)) = self.more.take() else {
-            return;
-        };
-        let Some(ResultData::Tree(tree)) = &self.result else {
-            return;
-        };
-        let parent = self.related_item(TVGN_PARENT, placeholder);
-        if parent == 0 {
-            return;
-        }
-        let previous = self.related_item(TVGN_PREVIOUS, placeholder);
-        let after = if previous == 0 { TVI_FIRST } else { previous };
-        let first = self.insert_batch(tree, index, parent, after);
-        if first != 0 {
-            unsafe {
-                if self.related_item(TVGN_CARET, 0) == placeholder {
-                    SendMessageW(self.tree, TVM_SELECTITEM, TVGN_CARET as WPARAM, first);
-                }
-                SendMessageW(self.tree, TVM_DELETEITEM, 0, placeholder);
-            }
-        }
-    }
-
-    fn insert_batch(
-        &self,
-        tree: &Tree,
-        start: usize,
-        parent: HTREEITEM,
-        mut after: HTREEITEM,
-    ) -> HTREEITEM {
-        let mut first = 0;
-        let mut next = Some(start);
-        for _ in 0..CHILD_BATCH {
-            let Some(index) = next else { break };
-            let item = self.insert_node(tree, index, parent, after);
-            if item == 0 {
-                break;
-            }
-            if first == 0 {
-                first = item;
-            }
-            after = item;
-            next = tree.next_sibling(index);
-        }
-        if let Some(index) = next {
-            self.insert_item(
-                parent,
-                after,
-                "加载更多条目…",
-                -((index + 1) as LPARAM),
-                true,
-            );
-        }
-        first
-    }
-
-    fn insert_node(
-        &self,
-        tree: &Tree,
-        index: usize,
-        parent: HTREEITEM,
-        after: HTREEITEM,
-    ) -> HTREEITEM {
-        self.insert_item(
-            parent,
-            after,
-            &tree.label(index),
-            (index + 1) as LPARAM,
-            tree.first_child(index).is_some(),
-        )
-    }
-
-    fn insert_item(
-        &self,
-        parent: HTREEITEM,
-        after: HTREEITEM,
-        label: &str,
-        index: LPARAM,
-        children: bool,
-    ) -> HTREEITEM {
-        let mut label = ui::wide(label);
-        let item = TVINSERTSTRUCTW {
-            hParent: parent,
-            hInsertAfter: after,
-            Anonymous: TVINSERTSTRUCTW_0 {
-                item: TVITEMW {
-                    mask: TVIF_CHILDREN | TVIF_PARAM | TVIF_TEXT,
-                    pszText: label.as_mut_ptr(),
-                    cChildren: i32::from(children),
-                    lParam: index,
-                    ..Default::default()
-                },
-            },
-        };
-        unsafe { SendMessageW(self.tree, TVM_INSERTITEMW, 0, &item as *const _ as LPARAM) }
-    }
-
-    fn related_item(&self, relation: u32, item: HTREEITEM) -> HTREEITEM {
-        unsafe { SendMessageW(self.tree, TVM_GETNEXTITEM, relation as WPARAM, item) }
-    }
-}
-
-fn create_tree(ui: &Ui, font_source: HWND) -> HWND {
-    unsafe {
-        InitCommonControlsEx(&INITCOMMONCONTROLSEX {
-            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_TREEVIEW_CLASSES,
-        });
-        let tree = CreateWindowExW(
-            0,
-            WC_TREEVIEWW,
-            null(),
-            WS_CHILD
-                | WS_TABSTOP
-                | TVS_HASBUTTONS
-                | TVS_HASLINES
-                | TVS_LINESATROOT
-                | TVS_SHOWSELALWAYS,
-            0,
-            0,
-            0,
-            0,
-            ui.hwnd(),
-            TREE as usize as _,
-            null_mut(),
-            null(),
-        );
-        if tree.is_null() {
-            return tree;
-        }
-        SendMessageW(tree, CCM_SETUNICODEFORMAT, 1, 0);
-        SetWindowTheme(tree, ui::wide("Explorer").as_ptr(), null());
-        let font = SendMessageW(font_source, WM_GETFONT, 0, 0);
-        SendMessageW(tree, WM_SETFONT, font as WPARAM, 0);
-        SendMessageW(
-            tree,
-            TVM_SETEXTENDEDSTYLE,
-            TVS_EX_DOUBLEBUFFER as WPARAM,
-            TVS_EX_DOUBLEBUFFER as LPARAM,
-        );
-        ui::style_tree(tree);
-        tree
     }
 }
 

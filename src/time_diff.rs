@@ -89,7 +89,6 @@ fn difference(start: NaiveDateTime, end: NaiveDateTime, unit_ms: i64) -> (String
 
 pub struct TimeDiffPage {
     ui: Ui,
-    title: HWND,
     labels: [HWND; 2],
     times: [HWND; 2],
     now: [HWND; 2],
@@ -108,7 +107,6 @@ impl TimeDiffPage {
         let ui = Ui::new(parent);
         let page = Self {
             ui,
-            title: ui.make(Kind::Title, "时间差值计算器", 0),
             labels: ["开始时间", "结束时间"].map(|name| ui.make(Kind::Label, name, 0)),
             times: [START, END].map(|id| ui.make(Kind::Input, "", id)),
             now: [START_NOW, END_NOW].map(|id| ui.make(Kind::Button, "当前时间", id)),
@@ -138,23 +136,33 @@ impl TimeDiffPage {
 
     pub fn layout(&self, width: i32) {
         let place = |hwnd, x, y, w, h| self.ui.place(hwnd, x, y, w, h);
-        let w = (width - 56).min(760);
-        place(self.title, 28, 24, w, 39);
+        let inset = ui::WORKSPACE_INSET;
+        let w = (width - 2 * inset).min(880);
+        let columns = w >= 650;
+        let field_width = if columns { (w - 10) / 2 } else { w };
+        let input_top = ui::TOOLBAR_HEIGHT + 14;
         for i in 0..2 {
-            let y = 84 + 78 * i as i32;
-            place(self.labels[i], 28, y, w, 22);
-            place(self.times[i], 28, y + 24, w - 110, 34);
-            place(self.now[i], 28 + w - 100, y + 24, 100, 34);
+            let (x, y) = if columns {
+                (inset + (field_width + 10) * i as i32, input_top)
+            } else {
+                (inset, input_top + 58 * i as i32)
+            };
+            place(self.labels[i], x, y, field_width, 20);
+            place(self.times[i], x, y + 21, field_width - 82, 28);
+            place(self.now[i], x + field_width - 76, y + 21, 76, 28);
         }
-        place(self.unit_label, 28, 241, 100, 23);
-        place(self.unit, 28, 266, 142, 242);
-        place(self.result_label, 28, 327, w, 26);
-        place(self.result, 28, 360, w, 45);
-        place(self.detail, 28, 411, w, 25);
+        let toolbar = ui::TOOLBAR_START;
+        let toolbar_y = ui::TOOLBAR_TOP;
+        place(self.unit_label, toolbar, toolbar_y + 5, 52, 19);
+        place(self.unit, toolbar + 54, toolbar_y, 106, 242);
         for (i, &button) in self.actions.iter().enumerate() {
-            place(button, 28 + 108 * i as i32, 453, 100, 34);
+            place(button, toolbar + 166 + 82 * i as i32, toolbar_y, 76, 28);
         }
-        place(self.hint, 28, 502, w, 44);
+        let result_top = input_top + if columns { 74 } else { 132 };
+        place(self.result_label, inset, result_top, w, 21);
+        place(self.result, inset, result_top + 25, w, 38);
+        place(self.detail, inset, result_top + 67, w, 22);
+        place(self.hint, inset, result_top + 96, w, 38);
     }
 
     pub fn command(&mut self, id: u16, code: u16) {
