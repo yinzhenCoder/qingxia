@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod clock;
 mod codec_page;
 mod codecs;
 mod floating;
@@ -51,11 +52,16 @@ use ui::{Kind, Ui};
 const PAGE_CLASS: *const u16 = w!("OfflineToolbox.Page");
 const APP_NAME: *const u16 = w!("轻匣");
 const APP_ICON: *const u16 = 101usize as *const u16;
-const TOOL_PICKER: u16 = 10;
+const NAV: u16 = 20;
+const SIDEBAR: i32 = 178;
+const CLOCK: usize = 8;
+fn tool_name(i: usize) -> &'static str {
+    preferences::TOOL_NAMES.get(i).copied().unwrap_or("设置")
+}
 const SETTINGS_INDEX: usize = preferences::TOOL_NAMES.len();
 const PAGE_COUNT: usize = SETTINGS_INDEX + 1;
 const STATUS_HEIGHT: i32 = 23;
-const MIN_WIDTH: i32 = 620;
+const MIN_WIDTH: i32 = 620 + SIDEBAR;
 const MIN_HEIGHT: i32 = 585;
 const UPDATE_TIMER: usize = 110;
 const PAGE_ENTER: u32 = WM_APP + 33;
@@ -229,16 +235,39 @@ fn handle_shortcut(root: HWND, msg: &MSG) -> bool {
             return true;
         }
         let pointer = GetWindowLongPtrW(root, GWLP_USERDATA) as *const RefCell<Shell>;
-        let controls = pointer
+        if key == VK_K && GetKeyState(i32::from(VK_CONTROL)) < 0 {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return false;
+            }
+            if let Some(shell) = pointer.as_ref().and_then(|slot| slot.try_borrow().ok()) {
+                for i in shell.nav_order() {
+                    AppendMenuW(
+                        menu,
+                        if i == shell.active {
+                            MF_CHECKED
+                        } else {
+                            MF_STRING
+                        },
+                        NAV as usize + i,
+                        ui::wide(tool_name(i)).as_ptr(),
+                    );
+                }
+            }
+            let mut pos = POINT {
+                x: ui::scale(8),
+                y: ui::scale(50),
+            };
+            ClientToScreen(root, &mut pos);
+            TrackPopupMenu(menu, 0, pos.x, pos.y, 0, root, null());
+            DestroyMenu(menu);
+            return true;
+        }
+        if let Some(page) = pointer
             .as_ref()
             .and_then(|slot| slot.try_borrow().ok())
-            .map(|shell| (shell.picker, shell.pages[shell.active]));
-        if let Some((picker, page)) = controls {
-            if key == VK_K && GetKeyState(i32::from(VK_CONTROL)) < 0 {
-                SetFocus(picker);
-                SendMessageW(picker, CB_SHOWDROPDOWN, 1, 0);
-                return true;
-            }
+            .map(|s| s.pages[s.active])
+        {
             if SendMessageW(page, json_search::SHORTCUT, msg.wParam, msg.hwnd as LPARAM) != 0 {
                 return true;
             }
@@ -289,7 +318,8 @@ fn register_class(
 
 struct Shell {
     ui: Ui,
-    picker: HWND,
+    nav: [HWND; PAGE_COUNT],
+    brand: HWND,
     status: HWND,
     pages: [HWND; PAGE_COUNT],
     active: usize,
@@ -307,7 +337,8 @@ impl Shell {
         let tool_order = preferences::tool_order();
         let shell = Self {
             ui,
-            picker: ui.make(Kind::Combo, "", TOOL_PICKER),
+            nav: std::array::from_fn(|i| ui.make(Kind::Button, tool_name(i), NAV + i as u16)),
+            brand: ui.make(Kind::Title, "轻匣", 0),
             status: ui.make(Kind::Status, "就绪", ui::STATUS_ID),
             pages: [null_mut(); PAGE_COUNT],
             active: preferences::first_visible_tool(visible_tools, &tool_order),
@@ -317,34 +348,25 @@ impl Shell {
             docking_enabled: preferences::docking_enabled(),
             ball: None,
         };
-        shell.refresh_picker();
+        shell.refresh_nav();
         shell
     }
 
-    fn picker_order(&self) -> impl Iterator<Item = usize> + '_ {
+    fn nav_order(&self) -> impl Iterator<Item = usize> + '_ {
         self.tool_order
             .into_iter()
             .filter(|&index| self.visible_tools & (1 << index) != 0)
             .chain([SETTINGS_INDEX])
     }
 
-    fn refresh_picker(&self) {
-        let names: Vec<_> = self
-            .picker_order()
-            .map(|index| {
-                preferences::TOOL_NAMES
-                    .get(index)
-                    .copied()
-                    .unwrap_or("设置")
-            })
-            .collect();
-        ui::combo_items(self.picker, &names, self.picker_index());
-    }
-
-    fn picker_index(&self) -> usize {
-        self.picker_order()
-            .position(|index| index == self.active)
-            .unwrap_or(0)
+    fn refresh_nav(&self) {
+        for (i, &button) in self.nav.iter().enumerate() {
+            ui::show(
+                button,
+                i == SETTINGS_INDEX || self.visible_tools & (1 << i) != 0,
+            );
+            ui::set_selected(button, i == self.active);
+        }
     }
 
     fn open(&mut self) {
@@ -363,7 +385,7 @@ impl Shell {
             );
             SetForegroundWindow(hwnd);
             if GetFocus().is_null() {
-                SetFocus(self.picker);
+                SetFocus(self.nav[self.active]);
             }
             self.layout();
             InvalidateRect(hwnd, null(), 0);
@@ -497,6 +519,7 @@ impl Shell {
                 5 => Page::TextCodec(TextCodecPage::new(hwnd, TextCodec::Url)),
                 6 => Page::Jwt(JwtPage::new(hwnd)),
                 7 => Page::TextCodec(TextCodecPage::new(hwnd, TextCodec::Base64)),
+                CLOCK => Page::Clock(clock::Clock::new(hwnd, self.nav[CLOCK])),
                 _ => Page::Settings(SettingsPage::new(hwnd)),
             };
             unsafe {
@@ -512,7 +535,7 @@ impl Shell {
             ui::show(self.pages[self.active], false);
         }
         self.active = index;
-        unsafe { SendMessageW(self.picker, CB_SETCURSEL, self.picker_index(), 0) };
+        self.refresh_nav();
         self.layout();
         ui::show(self.pages[index], true);
         self.ui.status("就绪");
@@ -533,24 +556,30 @@ impl Shell {
             18,
         );
         if !self.pages[self.active].is_null() {
-            self.ui
-                .place(self.pages[self.active], 0, 0, width, height - STATUS_HEIGHT);
-        }
-        unsafe {
-            SetWindowPos(
-                self.picker,
-                HWND_TOP,
-                ui::scale(inset),
-                ui::scale(ui::TOOLBAR_TOP),
-                ui::scale(132),
-                ui::scale(330),
-                SWP_NOACTIVATE,
+            self.ui.place(
+                self.pages[self.active],
+                SIDEBAR,
+                0,
+                width - SIDEBAR,
+                height - STATUS_HEIGHT,
             );
+        }
+        self.ui.place(self.brand, 22, 11, 128, 40);
+        let bottom = height - STATUS_HEIGHT - 52;
+        let step = ((bottom - 60) / 9).clamp(42, 55);
+        for (row, i) in self.nav_order().enumerate() {
+            let y = if i == SETTINGS_INDEX {
+                bottom
+            } else {
+                60 + row as i32 * step
+            };
+            self.ui.place(self.nav[i], 9, y, SIDEBAR - 18, step - 3);
         }
     }
 }
 
 enum Page {
+    Clock(clock::Clock),
     Json(JsonPage),
     Time(TimePage),
     TimeDiff(time_diff::TimeDiffPage),
@@ -666,7 +695,7 @@ unsafe extern "system" fn root_proc(
                 TOOL_LIST_CHANGED => {
                     shell.visible_tools = preferences::visible_tools();
                     shell.tool_order = preferences::tool_order();
-                    shell.refresh_picker();
+                    shell.refresh_nav();
                     if shell.active != SETTINGS_INDEX
                         && shell.visible_tools & (1 << shell.active) == 0
                     {
@@ -699,15 +728,8 @@ unsafe extern "system" fn root_proc(
                 }
                 WM_COMMAND => {
                     let (id, code) = command_parts(wparam);
-                    if id == TOOL_PICKER
-                        && (u32::from(code) == CBN_SELENDOK
-                            || u32::from(code) == CBN_SELCHANGE
-                                && !ui::dropdown_is_open(shell.picker))
-                    {
-                        let index = shell.picker_order().nth(ui::combo_selection(shell.picker));
-                        if let Some(index) = index {
-                            shell.select(index);
-                        }
+                    if code == 0 && (NAV..NAV + PAGE_COUNT as u16).contains(&id) {
+                        shell.select((id - NAV) as usize);
                         return 0;
                     }
                 }
@@ -734,6 +756,17 @@ fn paint_shell(hwnd: HWND) {
             ..area
         };
         FillRect(hdc, &rule, brush);
+        let x = ui::scale(SIDEBAR) - 1;
+        FillRect(
+            hdc,
+            &RECT {
+                left: x,
+                right: x + 1,
+                top: 0,
+                bottom: y,
+            },
+            brush,
+        );
         EndPaint(hwnd, &paint);
     }
 }
@@ -781,6 +814,7 @@ unsafe extern "system" fn page_proc(
                     let width = ui::unscale(bounds.right);
                     let height = ui::unscale(bounds.bottom);
                     match &*page {
+                        Page::Clock(page) => page.layout(width, height),
                         Page::Json(page) => page.layout(width, height),
                         Page::Time(page) => page.layout(width, height),
                         Page::TimeDiff(page) => page.layout(width),
@@ -795,6 +829,7 @@ unsafe extern "system" fn page_proc(
                 WM_COMMAND => {
                     let (id, notification) = command_parts(wparam);
                     match &mut *page {
+                        Page::Clock(page) => page.command(id, notification),
                         Page::Json(page) => page.command(id, notification),
                         Page::Time(page) => page.command(id, notification),
                         Page::TimeDiff(page) => page.command(id, notification),
@@ -828,6 +863,7 @@ unsafe extern "system" fn page_proc(
                 }
                 _ => {
                     let result = match &mut *page {
+                        Page::Clock(page) => page.message(msg),
                         Page::Json(page) => page.message(msg, wparam, lparam),
                         Page::Jwt(page) => page.message(msg, wparam, lparam),
                         Page::TextCodec(page) => page.message(msg, wparam),

@@ -25,7 +25,7 @@ use windows_sys::w;
 
 pub const STATUS_ID: u16 = 9;
 pub const WORKSPACE_INSET: i32 = 12;
-pub const TOOLBAR_START: i32 = 154;
+pub const TOOLBAR_START: i32 = WORKSPACE_INSET;
 pub const TOOLBAR_TOP: i32 = 6;
 pub const TOOLBAR_HEIGHT: i32 = 40;
 pub const LINE_GUTTER_WIDTH: i32 = 52;
@@ -60,7 +60,7 @@ fn components(color: COLORREF) -> [u32; 3] {
     [color & 0xff, (color >> 8) & 0xff, (color >> 16) & 0xff]
 }
 
-fn mix(base: COLORREF, other: COLORREF, percent: u32) -> COLORREF {
+pub(crate) fn mix(base: COLORREF, other: COLORREF, percent: u32) -> COLORREF {
     let base = components(base);
     let other = components(other);
     let component =
@@ -167,6 +167,7 @@ struct Theme {
     section: HFONT,
     hint: HFONT,
     mono: HFONT,
+    icons: HFONT,
     palette: Cell<Palette>,
     rich_edit: OnceCell<bool>,
 }
@@ -207,6 +208,7 @@ impl Theme {
                 title: font(28, 700, w!("Microsoft YaHei UI")),
                 section: font(15, 600, w!("Microsoft YaHei UI")),
                 hint: font(13, 400, w!("Microsoft YaHei UI")),
+                icons: font(17, 400, w!("Segoe MDL2 Assets")),
                 mono: font(15, 400, w!("Consolas")),
                 palette: Cell::new(Palette::new(0, 0)),
                 rich_edit: OnceCell::new(),
@@ -218,7 +220,14 @@ impl Theme {
 impl Drop for Theme {
     fn drop(&mut self) {
         unsafe {
-            for object in [self.regular, self.title, self.section, self.hint, self.mono] {
+            for object in [
+                self.regular,
+                self.title,
+                self.section,
+                self.hint,
+                self.mono,
+                self.icons,
+            ] {
                 DeleteObject(object);
             }
         }
@@ -636,6 +645,68 @@ pub fn draw_button(lparam: LPARAM) -> LRESULT {
 
         let hdc = item.hDC;
         let mut bounds = item.rcItem;
+        if (crate::NAV as u32..crate::NAV as u32 + crate::PAGE_COUNT as u32).contains(&item.CtlID)
+            && GetParent(item.hwndItem) == GetAncestor(item.hwndItem, GA_ROOT)
+        {
+            let index = (item.CtlID - crate::NAV as u32) as usize;
+            let glyphs: [u16; crate::PAGE_COUNT] = [
+                0xe943, 0xe823, 0xe72e, 0xe8d4, 0xe895, 0xe71b, 0xe72e, 0xe8a5, 0xe916, 0xe713,
+            ];
+            let bg = if active || pushed {
+                colors.selection
+            } else {
+                colors.paper
+            };
+            draw_rounded_surface(
+                hdc,
+                &bounds,
+                colors.paper,
+                bg,
+                if keyboard_focus { colors.accent } else { bg },
+            );
+            let ink = if active { colors.accent } else { colors.ink };
+            let prev = SelectObject(hdc, with_theme(|t| t.icons));
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SetTextColor(hdc, ink);
+            bounds.left += scale(10);
+            DrawTextW(
+                hdc,
+                &glyphs[index],
+                1,
+                &mut bounds,
+                DT_SINGLELINE | DT_VCENTER,
+            );
+            SelectObject(hdc, prev);
+            bounds.left += scale(26);
+            let label = get_text(item.hwndItem);
+            let mut lines = label.lines();
+            let first = lines.next().unwrap_or("");
+            let second = lines.next();
+            let mut top = bounds;
+            if second.is_some() {
+                top.bottom -= scale(17)
+            }
+            draw_control_text(
+                item.hwndItem,
+                hdc,
+                &first.encode_utf16().collect::<Vec<_>>(),
+                &mut top,
+                ink,
+                DT_LEFT,
+            );
+            if let Some(time) = second {
+                bounds.top += scale(18);
+                draw_control_text(
+                    item.hwndItem,
+                    hdc,
+                    &time.encode_utf16().collect::<Vec<_>>(),
+                    &mut bounds,
+                    colors.accent,
+                    DT_LEFT,
+                );
+            }
+            return 1;
+        }
         draw_rounded_surface(hdc, &bounds, colors.paper, fill, edge);
         let mut label = [0; 96];
         let length = GetWindowTextW(item.hwndItem, label.as_mut_ptr(), label.len() as i32).max(0);

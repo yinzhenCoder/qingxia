@@ -24,7 +24,7 @@ const VISIBLE_TOOLS: PCWSTR = w!("VisibleTools");
 const TOOL_ORDER: PCWSTR = w!("ToolOrder");
 const CHECK_UPDATES: PCWSTR = w!("CheckUpdates");
 // Keep IDs stable: their positions are stored in the visibility mask and custom order.
-pub const TOOL_NAMES: [&str; 8] = [
+pub const TOOL_NAMES: [&str; 9] = [
     "JSON 美化",
     "时间戳",
     "UUID 生成",
@@ -33,6 +33,7 @@ pub const TOOL_NAMES: [&str; 8] = [
     "URL 编解码",
     "JWT 编解码",
     "Base64 编解码",
+    "时钟与倒计时",
 ];
 pub type ToolOrder = [usize; TOOL_NAMES.len()];
 const ALL_TOOLS: u32 = (1 << TOOL_NAMES.len()) - 1;
@@ -82,6 +83,9 @@ pub fn tool_order() -> ToolOrder {
 }
 
 fn normalize_tool_order(stored: &[u8]) -> ToolOrder {
+    if stored.is_empty() {
+        return [0, 1, 4, 8, 2, 3, 5, 6, 7];
+    }
     let mut order = [0; TOOL_NAMES.len()];
     let mut count = 0;
     let mut seen = 0u32;
@@ -308,14 +312,14 @@ mod tests {
 
     #[test]
     fn tool_order_keeps_known_ids_and_appends_missing_tools() {
-        assert_eq!(normalize_tool_order(&[]), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(normalize_tool_order(&[]), [0, 1, 4, 8, 2, 3, 5, 6, 7]);
         assert_eq!(
             normalize_tool_order(&[4, 1, 0, 3, 2]),
-            [4, 1, 0, 3, 2, 5, 6, 7]
+            [4, 1, 0, 3, 2, 5, 6, 7, 8]
         );
         assert_eq!(
             normalize_tool_order(&[7, 1, 1, 255, 6]),
-            [7, 1, 6, 0, 2, 3, 4, 5]
+            [7, 1, 6, 0, 2, 3, 4, 5, 8]
         );
     }
 

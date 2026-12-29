@@ -98,8 +98,8 @@ impl SettingsPage {
             }),
             tab: Cell::new(0),
             floating: Cell::new(preferences::ball_enabled()),
-            tools_heading: ui.make(Kind::Section, "工具菜单", 0),
-            tools_hint: ui.make(Kind::Hint, "调整工具在菜单中的显示状态和顺序。", 0),
+            tools_heading: ui.make(Kind::Section, "左侧导航", 0),
+            tools_hint: ui.make(Kind::Hint, "调整工具在左侧导航中的显示状态和顺序。", 0),
             tools: std::array::from_fn(|i| ToolRow {
                 name: ui.make(Kind::Label, "", 0),
                 visibility: ui.make(Kind::Button, "", TOOL_BASE + i as u16),

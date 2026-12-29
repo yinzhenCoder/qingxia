@@ -16,7 +16,11 @@ jobs:
       - name: Generate update manifest
         env:
           DOWNLOAD_ORIGIN: ${{ vars.DOWNLOAD_ORIGIN }}
-        run: ./scripts/release-manifest.ps1 -Tag $env:GITHUB_REF_NAME
+        run: |
+          $notes = if ($env:GITHUB_REF_NAME -eq 'v1.5.3') { '左侧工具栏支持一键切换，新增实时时钟和倒计时，切换工具时可查看剩余时间。' } else { '' }
+          ./scripts/release-manifest.ps1 -Tag $env:GITHUB_REF_NAME -Notes $notes
+          Copy-Item dist/latest.json dist/release.json
+          tar -cf "dist/QingXia-$env:GITHUB_REF_NAME.tar" -C dist QingXia.exe release.json
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -39,7 +43,7 @@ jobs:
       - name: Publish version and update assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME dist/QingXia.exe dist/latest.json dist/qingxia-site.tar.gz --verify-tag --title "轻匣 $env:GITHUB_REF_NAME" --generate-notes
+        run: gh release create $env:GITHUB_REF_NAME dist/QingXia.exe dist/latest.json "dist/QingXia-$env:GITHUB_REF_NAME.tar" dist/qingxia-site.tar.gz --verify-tag --title "轻匣 $env:GITHUB_REF_NAME" --generate-notes
   publish-downloads:
     needs: release
     if: vars.DOWNLOAD_DEPLOY_ENABLED == 'true'
